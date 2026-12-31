@@ -15,7 +15,7 @@ pkg.__path__=[str(root/"custom_components/gas_price_forecast")]
 sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
-from gas_price_forecast.const import STATES,PADD,DEFAULTS
+from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL
 from gas_price_forecast.engine import active_market,build_forecasts,expected_change
 
@@ -297,5 +297,16 @@ class ExpectedChangeTests(unittest.TestCase):
     def test_missing_or_incomplete_forecast(self):
         self.assertEqual(expected_change({}),(None,None,{}))
         self.assertEqual(expected_change({"1":{"trend":"stable"}}),(None,None,{}))
+
+class SensorNamingTests(unittest.TestCase):
+    def test_regular_display_name_without_prefix(self):
+        for suffix, name in (("gas price","Gas price"),("price trend","Price trend"),
+                             ("forecast confidence","Forecast confidence"),("1-day price forecast","1-day price forecast"),
+                             ("predicted price change","Predicted price change"),("next significant change date","Next significant change date")):
+            self.assertEqual(fuel_sensor_name("regular",suffix),name)
+
+    def test_other_grades_keep_prefix(self):
+        for fuel, name in (("midgrade","Midgrade"),("premium","Premium"),("diesel","Diesel")):
+            self.assertEqual(fuel_sensor_name(fuel,"price forecast"),f"{name} price forecast")
 
 if __name__=="__main__":unittest.main()

@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.6 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v1.0.7 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -104,6 +104,10 @@ If the market status shows EIA HTTP 403, the market data website is refusing the
 The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
+## v1.0.7: Regular sensor naming
+
+Regular-grade sensor display names no longer start with “Regular” (Gas price, Price trend, Predicted price change, Forecast confidence, 1-day price forecast, etc.). Expected Change is unchanged. The device model description is **Regular Grade Fuel Price Monitor**. Existing unique IDs remain unchanged, so existing entity IDs, history and automations are preserved. Other fuel grades retain their prefixes.
 
 ## v1.0.6: Expected Change sensor
 

@@ -1,6 +1,6 @@
 from datetime import date
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
-from .const import DOMAIN,FUELS,HORIZONS,PADD
+from .const import DOMAIN,HORIZONS,PADD,fuel_sensor_name
 from .entity import GasEntity
 from .engine import expected_change
 
@@ -30,7 +30,7 @@ class PriceSensor(GasEntity,SensorEntity):
     _attr_state_class=SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision=3
     def __init__(self,c,fuel):
-        super().__init__(c,f"{fuel}_price",f"{FUELS[fuel]} gas price" if fuel!="diesel" else "Diesel price","mdi:gas-station")
+        super().__init__(c,f"{fuel}_price",fuel_sensor_name(fuel,"gas price") if fuel!="diesel" else "Diesel price","mdi:gas-station")
         self.fuel=fuel
     @property
     def available(self):
@@ -51,7 +51,7 @@ class PriceSensor(GasEntity,SensorEntity):
 class ForecastSensor(GasEntity,SensorEntity):
     def __init__(self,c,fuel,kind,horizon=7):
         suffix={"trend":"price trend","change":"predicted price change","change_date":"next significant change date","confidence":"forecast confidence","forecast":"price forecast","price":f"{horizon}-day price forecast"}[kind]
-        super().__init__(c,f"{fuel}_{kind}_{horizon}",f"{FUELS[fuel]} {suffix}","mdi:chart-line")
+        super().__init__(c,f"{fuel}_{kind}_{horizon}",fuel_sensor_name(fuel,suffix),"mdi:chart-line")
         self.fuel=fuel; self.kind=kind; self.horizon=horizon
         if kind in ("price","change","forecast"):
             self._attr_native_unit_of_measurement="USD/gal"
