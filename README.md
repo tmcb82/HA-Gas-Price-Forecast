@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.8 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v1.0.9 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -48,7 +48,7 @@ For each selected grade:
 - 1, 3, 7, 14-day predicted price
 - Predicted 7-day change and trend
 - First significant-change forecast date (earliest horizon crossing the threshold)
-- Forecast confidence (empirical validation result, unknown during startup)
+- Forecast confidence (empirical validation result, Collecting data during startup)
 - Regular fuel: one **Expected Change** sensor (Increase, Decrease, or No Change); other selected grades retain their increase/decrease binary sensors
 - Data source status diagnostic sensor (per-source state, exact sanitized error, last observation date, active provider and forecast mode)
 
@@ -85,7 +85,7 @@ The primary price sensors include AAA publication date, yesterday/week/month/yea
 
 If updating an existing installation, overwrite the integration directory and restart Home Assistant without removing the config entry. Entity unique IDs and the historical storage key are unchanged. Do not delete the integration entry or its storage file, as removing the entry deletes the saved local history.
 
-If a source is still unavailable, open the **Data Source Status** entity's attributes under Developer Tools → States; they list individual source errors and observations. Also check Settings → System → Logs for Gas Price Forecast source status. Existing credentials are preserved. Forecast confidence may legitimately be unknown until enough observations have accumulated, and next-change date is unknown if no threshold-crossing forecast is present.
+If a source is still unavailable, open the **Data Source Status** entity's attributes under Developer Tools → States; they list individual source errors and observations. Also check Settings → System → Logs for Gas Price Forecast source status. Existing credentials are preserved. Forecast confidence shows Collecting data until enough observations have accumulated, and next-change date is unknown if no threshold-crossing forecast is present.
 
 FRED fallback series (EIA data, retrieved via Federal Reserve Bank of St. Louis):
 - https://fred.stlouisfed.org/series/DCOILWTICO
@@ -104,6 +104,10 @@ If the market status shows EIA HTTP 403, the market data website is refusing the
 The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
+## v1.0.9: Forecast confidence status
+
+The existing Forecast confidence entity now shows **Collecting data** when historical observations are insufficient for the model's required training and validation split. Once sufficient history exists, it displays **Unknown** if other conditions prevent validation (such as missing market data), and a numeric percentage once validated. The confidence reason is included in forecast attributes. The percentage and unit are unchanged for valid numeric forecasts; text states carry no percentage unit. Missing forecast data is Unknown, and a failed coordinator update still reports unavailable. No confidence is invented.
 
 ## v1.0.8: Capitalized text sensor display states
 

@@ -18,7 +18,7 @@ from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekl
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL
-from gas_price_forecast.engine import active_market,build_forecasts,expected_change
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -320,5 +320,38 @@ class StateDisplayTests(unittest.TestCase):
                 self.assertEqual(set(labels),set(states))
                 self.assertTrue(all(label[0].isupper() for label in labels.values()))
                 self.assertTrue(all("_" not in label for label in labels.values()))
+
+class ConfidencePresentationTests(unittest.TestCase):
+    def test_collecting_data_for_insufficient_history(self):
+        local={"2026-12-31":3,"2026-12-30":2.98,"2026-12-24":2.9}
+        for forced in (False,True):
+            predictions=forecast(local,{},max(local),"eia",.05,force_provisional=forced)
+            for p in predictions.values():
+                self.assertEqual(p["confidence_reason"],"insufficient_history")
+                self.assertEqual(confidence_presentation(p),("Collecting data",None))
+
+    def test_unknown_for_sufficient_history_but_no_market_validation(self):
+        start=date(2026,1,1)
+        local={(start+timedelta(days=i)).isoformat():3+.15*sin(i/8) for i in range(140)}
+        predictions=forecast(local,{},max(local),"eia",.05,force_provisional=True)
+        for p in predictions.values():
+            self.assertEqual(p["confidence_reason"],"market_data_unavailable")
+            self.assertEqual(confidence_presentation(p),(None,None))
+
+    def test_missing_forecast_is_unknown(self):
+        self.assertEqual(confidence_presentation({}),(None,None))
+        self.assertEqual(confidence_presentation({"confidence":None,"confidence_reason":"unvalidated"}),(None,None))
+
+    def test_numeric_percentages_and_zero_preserved(self):
+        for val in (0,75.5,100):
+            self.assertEqual(confidence_presentation({"confidence":val}),(val,"%"))
+
+    def test_purged_training_split_may_require_more_than_35_samples(self):
+        start=date(2026,1,1)
+        local={(start+timedelta(days=i)).isoformat():3+.15*sin(i/8) for i in range(56)}
+        p=forecast(local,{},max(local),"eia",.05)["14"]
+        self.assertGreaterEqual(p["training_samples"],35)
+        self.assertEqual(p["confidence_reason"],"insufficient_history")
+        self.assertEqual(confidence_presentation(p),("Collecting data",None))
 
 if __name__=="__main__":unittest.main()

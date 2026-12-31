@@ -50,3 +50,13 @@ def expected_change(predictions):
             return None, None, {}
     horizon = HORIZONS[-1]
     return "No Change", horizon, predictions[str(horizon)]
+
+
+def confidence_presentation(prediction):
+    """Use numeric percentages when available, without a unit on text states."""
+    confidence = prediction.get("confidence")
+    if confidence is not None:
+        return confidence, "%"
+    if prediction.get("confidence_reason") == "insufficient_history":
+        return "Collecting data", None
+    return None, None

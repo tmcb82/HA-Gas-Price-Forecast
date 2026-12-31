@@ -2,7 +2,7 @@ from datetime import date
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from .const import DOMAIN,HORIZONS,PADD,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from .entity import GasEntity
-from .engine import expected_change
+from .engine import expected_change,confidence_presentation
 
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
@@ -13,7 +13,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
             if fuel == "regular":
                 entities.append(ExpectedChangeSensor(c))
             for kind in ("trend","change","change_date","confidence","forecast"):
-                entities.append(ForecastSensor(c,fuel,kind))
+                entities.append(ConfidenceSensor(c,fuel) if kind=="confidence" else ForecastSensor(c,fuel,kind))
             for h in HORIZONS:
                 entities.append(ForecastSensor(c,fuel,"price",h))
     if c.config["forecast"]:
@@ -56,8 +56,6 @@ class ForecastSensor(GasEntity,SensorEntity):
         if kind in ("price","change","forecast"):
             self._attr_native_unit_of_measurement="USD/gal"
             self._attr_suggested_display_precision=3
-        if kind=="confidence":
-            self._attr_native_unit_of_measurement="%"
         if kind=="change_date":
             self._attr_device_class=SensorDeviceClass.DATE
         if kind=="trend":
@@ -69,7 +67,7 @@ class ForecastSensor(GasEntity,SensorEntity):
         return self.data.get("forecasts",{}).get(self.fuel,{})
     @property
     def available(self):
-        return super().available and bool(self.predictions)
+        return super().available and (self.kind=="confidence" or bool(self.predictions))
     @property
     def native_value(self):
         p=self.predictions.get(str(self.horizon),{})
@@ -85,6 +83,24 @@ class ForecastSensor(GasEntity,SensorEntity):
             attrs["forecasts"]=self.predictions
             attrs["timing_note"]="First modeled horizon crossing the selected threshold; not an exact event date."
         return attrs
+
+class ConfidenceSensor(ForecastSensor):
+    """A validated percentage or an explicit data-collection status."""
+
+    def __init__(self, coordinator, fuel):
+        super().__init__(coordinator, fuel, "confidence")
+
+    @property
+    def presentation(self):
+        return confidence_presentation(self.predictions.get(str(self.horizon), {}))
+
+    @property
+    def native_value(self):
+        return self.presentation[0]
+
+    @property
+    def native_unit_of_measurement(self):
+        return self.presentation[1]
 
 class ExpectedChangeSensor(GasEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM

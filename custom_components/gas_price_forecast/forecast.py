@@ -104,26 +104,29 @@ def forecast(local, market, day, provider, threshold, fuel="regular", force_prov
         model_errors=[]
         delta=heuristic(local,market,day,h,provider)
         method="provisional"
-        if len(samples)>=35 and not force_provisional:
+        confidence_reason="insufficient_history"
+        if len(samples)>=35:
             # Chronological holdout, purged to ensure targets are known at the cutoff.
             cut=max(25,int(len(samples)*.75))
             cutoff=samples[cut][0]
             train=[(x,y) for d,x,y in samples[:cut] if shift(d,h)<=cutoff]
             test=samples[cut:]
             if len(train)>=20 and len(test)>=8:
-                coef=fit(train)
-                for d,x,y in test:
-                    error=y-predict(coef,x)
-                    residuals.append(error)
-                    model_errors.append(abs(error))
-                    baseline_errors.append(abs(y))
-                if mean(model_errors)<=mean(baseline_errors):
-                    delta=clip(predict(fit([(x,y) for d,x,y in samples]),xs[day]),-1,1)
-                    method="adaptive_ridge"
-                else:
-                    delta=0.0
-                    residuals=[y for d,x,y in test]
-                    method="persistence"
+                confidence_reason="market_data_unavailable" if force_provisional else "unvalidated"
+                if not force_provisional:
+                    coef=fit(train)
+                    for d,x,y in test:
+                        error=y-predict(coef,x)
+                        residuals.append(error)
+                        model_errors.append(abs(error))
+                        baseline_errors.append(abs(y))
+                    if mean(model_errors)<=mean(baseline_errors):
+                        delta=clip(predict(fit([(x,y) for d,x,y in samples]),xs[day]),-1,1)
+                        method="adaptive_ridge"
+                    else:
+                        delta=0.0
+                        residuals=[y for d,x,y in test]
+                        method="persistence"
         delta=round(max(-current,delta),4)
         # Never attach numeric confidence to the unvalidated startup estimate.
         probability=None
@@ -137,7 +140,7 @@ def forecast(local, market, day, provider, threshold, fuel="regular", force_prov
         else:
             direction="rising" if delta>=threshold else "falling" if delta<=-threshold else "stable"
         output[str(h)]={"date":shift(day,h),"price":round(current+delta,4),"change":delta,"trend":direction,
-                        "confidence":probability,"low":low,"high":high,"method":method,
+                        "confidence":probability,"confidence_reason":None if probability is not None else confidence_reason,"low":low,"high":high,"method":method,
                         "training_samples":len(samples),"validation_samples":len(residuals),
                         "validation_mae":round(mean(model_errors),4) if residuals and method=="adaptive_ridge" else (round(mean(baseline_errors),4) if residuals else None)}
     return output
