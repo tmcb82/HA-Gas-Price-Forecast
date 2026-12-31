@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.9 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v2.0.0 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -49,6 +49,7 @@ For each selected grade:
 - Predicted 7-day change and trend
 - First significant-change forecast date (earliest horizon crossing the threshold)
 - Forecast confidence (empirical validation result, Collecting data during startup)
+- Recommended Action, Days Until Expected Increase, Expected Price Increase (one set per configured metro)
 - Regular fuel: one **Expected Change** sensor (Increase, Decrease, or No Change); other selected grades retain their increase/decrease binary sensors
 - Data source status diagnostic sensor (per-source state, exact sanitized error, last observation date, active provider and forecast mode)
 
@@ -104,6 +105,35 @@ If the market status shows EIA HTTP 403, the market data website is refusing the
 The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
+## v2.0.0: Adaptive multi-model forecasts
+
+This release preserves the existing config entry, stored local AAA price observations, entity unique IDs, and HACS setup. It adds exactly three sensors when forecasts are enabled, using regular grade if selected or the first configured grade otherwise:
+
+- **Recommended Action** — Fill Up Now, Wait, Monitor Prices, No Change Expected, or Collecting data. A fill/wait recommendation requires the first significant forecast change to be within three days, a validated model, and at least 55% empirical directional confidence. This is informational, not a guarantee. The decision reason is an attribute.
+- **Days Until Expected Increase** — days until the earliest future 1-, 3-, 7-, or 14-day forecast that crosses the configured increase threshold. The target date is approximate; if no increase is predicted, the state is unknown rather than zero.
+- **Expected Price Increase** — that same horizon's projected net increase in USD/gal, unknown if no increase is predicted. The attributes identify whether it is provisional.
+
+### Cycle analysis and multi-model evaluation
+
+The cycle estimator uses only completed, contiguous sequences of local observed prices. It estimates typical spike size, cycle interval, days since the last spike, and daily declines. At least three completed cycles and three comparable at-risk intervals are required to estimate a conditional price-spike probability. The 1/2/3-day cycle estimates, development model weights, empirical direction probabilities, and validation metrics are attributes on the existing forecast entities, not new sensors. Diesel uses no cycle model.
+
+Candidate models include persistence, market/local momentum, cycle estimate and ridge regression. Rolling-origin development folds select model weights using only training observations whose target date precedes the fold origin; the final chronological holdout independently evaluates those frozen weights against persistence. If the selected model underperforms persistence on the final holdout, the production forecast uses a provisional no-change baseline, without numerical confidence. Where available, additional indicators, currency-normalized spreads, conservative data-publication lags, seasonal and holiday calendar features are included. Backfilled historical market values may be revised and are not complete historical data vintages; empirical validation is not proof of future accuracy.
+
+### Additional market indicators
+
+Enable or disable **Use additional market indicators** in native configuration (enabled by default). The named indicators are optional and fetched at most once per calendar day, with isolated failures; no additional market sensors are created. Existing EIA and FRED keys are reused.
+
+- Regional regular retail gasoline prices via FRED PADD series (e.g. Midwest GASREGMWW).
+- PADD refinery operable-capacity utilization and refiner net finished-gasoline production, plus U.S. finished-gasoline product supplied as a national demand proxy, from EIA's public Weekly Petroleum Status Report Table 2.
+- Gradual backfill via one optional registered EIA historical series request on a daily rotating schedule when history is sparse, unless the base API poll received a denial/rate limit. The public weekly report supplies current observations without a key.
+- Local retail/wholesale and wholesale/crude spreads; regional retail price gap; holidays and seasonal calendar features.
+
+These are regional and national proxies, not station-specific observations. The optional source dates, values, status and errors are attributes on the existing Data source status sensor. Core source status semantics are unchanged. No missing local or market observations are invented. Direct local daily observation history continues to accumulate; no unverified metro history is substituted.
+
+### Live learning
+
+HA storage records the first issued forecast per fuel, origin date and horizon. Once the exact target day's directly observed AAA price becomes available, it scores the forecast once; missing target days are never interpolated. Matured results are grouped by horizon, provider, forecast mode and threshold, with a bounded 180-day learning window and 450-day storage retention. With at least 12 comparable validated forecasts, recent candidate-model errors can adjust current weights conservatively, and observed residuals support empirical confidence. Live direction accuracy, MAE and sample counts are attributes on existing Forecast and Forecast confidence entities. No accuracy improvement is guaranteed until real local observations have been collected and evaluated.
 
 ## v1.0.9: Forecast confidence status
 

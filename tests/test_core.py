@@ -17,8 +17,8 @@ sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
-from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL
-from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation
+from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -58,7 +58,7 @@ class ForecastTest(unittest.TestCase):
         oil={(start+timedelta(days=i)).isoformat():80+3*sin(i/8) for i in range(-30,140)}
         outputs=forecast(local,{"oil":oil},max(local),"eia",.05)
         for v in outputs.values():
-            self.assertIn(v["method"],("adaptive_ridge","persistence"))
+            self.assertIn(v["method"],("adaptive_ridge","persistence","ensemble"))
             self.assertGreaterEqual(v["confidence"],0)
             self.assertLessEqual(v["confidence"],100)
             self.assertLessEqual(v["low"],v["high"])
@@ -353,5 +353,153 @@ class ConfidencePresentationTests(unittest.TestCase):
         self.assertGreaterEqual(p["training_samples"],35)
         self.assertEqual(p["confidence_reason"],"insufficient_history")
         self.assertEqual(confidence_presentation(p),("Collecting data",None))
+
+class AdvancedForecastTests(unittest.TestCase):
+    def test_cycle_is_origin_limited_and_uses_contiguous_cycles(self):
+        from gas_price_forecast.learning import cycle_profile, cycle_probability, cycle_delta
+        start=date(2026,1,1)
+        local={(start+timedelta(days=i)).isoformat():3.2-.025*(i%7) for i in range(50)}
+        day=(start+timedelta(days=45)).isoformat()
+        p=cycle_profile(local,day)
+        self.assertEqual(p["typical_interval"],7)
+        self.assertEqual(p["age"],3)
+        self.assertGreaterEqual(p["cycle_count"],3)
+        self.assertEqual(cycle_probability(p,3),0)
+        self.assertEqual(cycle_probability(p,4),1)
+        self.assertGreater(cycle_delta(p,4),0)
+        future={**local,(start+timedelta(days=100)).isoformat():9.99}
+        self.assertEqual(p,cycle_profile(future,day))
+        sparse={d:v for i,(d,v) in enumerate(local.items()) if i%2==0}
+        self.assertIsNone(cycle_profile(sparse,day))
+
+    def test_future_market_inputs_cannot_leak(self):
+        start=date(2026,1,1)
+        local={(start+timedelta(days=i)).isoformat():3.2-.025*(i%7) for i in range(110)}
+        day=max(local)
+        base={"oil":{"2026-04-01":80},"regional_price":{"2026-04-01":3.1},"refinery_utilization":{"2026-04-01":91}}
+        a=forecast(local,base,day,"eia",.05)
+        future=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+        changed={k:{**v,future:9999} for k,v in base.items()}
+        self.assertEqual(a,forecast({**local,future:9.99},changed,day,"eia",.05))
+        for v in a.values():
+            if v["confidence"] is not None:
+                self.assertLessEqual(v["validation_mae"],v["baseline_mae"]+.0001)
+
+    def test_ledger_immutable_and_scores_exact_target_only(self):
+        from gas_price_forecast.learning import record_forecasts,evaluate_ledger
+        p={"regular":{"3":{"date":"2026-12-04","change":.1,"method":"ensemble","candidate_changes":{"persistence":0,"ridge":.1}}}}
+        obs={"regular":{"2026-12-01":3}}
+        ledger=record_forecasts({},p,obs,"2026-12-01","market",.05,"2026-12-01","eia")
+        key="regular:2026-12-01:3"
+        p["regular"]["3"]["change"]=.9
+        ledger=record_forecasts(ledger,p,obs,"2026-12-01","market",.05,"2026-12-01","eia")
+        self.assertEqual(ledger[key]["predicted_change"],.1)
+        # No interpolation using nearby days.
+        obs["regular"]["2026-12-05"]=3.4
+        ledger=record_forecasts(ledger,{},obs,"2026-12-05","market",.05,"2026-12-05","eia")
+        self.assertIsNone(ledger[key]["actual_change"])
+        obs["regular"]["2026-12-04"]=3.2
+        ledger=record_forecasts(ledger,{},obs,"2026-12-05","market",.05,"2026-12-05","eia")
+        self.assertEqual(ledger[key]["actual_change"],.2)
+        self.assertEqual(evaluate_ledger(ledger,"2026-12-03","eia","market",.05),{})
+        scores=evaluate_ledger(ledger,"2026-12-05","eia","market",.05)["regular"]["3"]
+        self.assertEqual(scores["count"],1)
+        self.assertAlmostEqual(scores["mae"],.1)
+        self.assertEqual(scores["direction_accuracy"],100)
+        self.assertEqual(evaluate_ledger(ledger,"2026-12-05","fred","market",.05),{})
+
+    def test_live_weights_only_after_sufficient_observations(self):
+        from gas_price_forecast.learning import reconcile_weights
+        base={"persistence":.7,"ridge":.3}
+        live={"count":11,"model_mae":{"ridge":.02,"persistence":.1}}
+        self.assertEqual(reconcile_weights(base,live),base)
+        live["count"]=12
+        adjusted=reconcile_weights(base,live)
+        self.assertGreater(adjusted["ridge"],base["ridge"])
+        self.assertAlmostEqual(sum(adjusted.values()),1)
+
+    def test_recommendation_and_earliest_increase(self):
+        p={"1":{"date":"2026-12-02","trend":"stable","change":.02,"confidence":70,"method":"ensemble"},
+           "3":{"date":"2026-12-04","trend":"rising","change":.18,"confidence":70,"method":"ensemble"},
+           "7":{"date":"2026-12-08","trend":"rising","change":.3,"confidence":90,"method":"ensemble"}}
+        result=refueling_recommendation(p,"2026-12-01")
+        self.assertEqual(result["action"],"Fill Up Now")
+        self.assertEqual(result["days_until_increase"],3)
+        self.assertEqual(result["expected_increase"],.18)
+        p["1"].update(trend="falling",change=-.1)
+        self.assertEqual(refueling_recommendation(p,"2026-12-01")["action"],"Wait")
+        p["1"].update(method="provisional",confidence=None,confidence_reason="insufficient_history")
+        self.assertEqual(refueling_recommendation(p,"2026-12-01")["action"],"Collecting data")
+        self.assertIsNone(refueling_recommendation({},"2026-12-01")["expected_increase"])
+
+class AdvancedSourceTests(unittest.IsolatedAsyncioTestCase):
+    def test_exact_report_series_units_and_frequency(self):
+        csv="Release_Date,Date,Description,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2026-12-30,2026-12-25,Midwest refinery,W_NA_YUP_R20_PER,Weekly,94.1,percent,\n2026-12-30,2026-12-25,Midwest refinery,W_NA_YUP_R20_PER,4-Week,89.0,percent,\n2026-12-30,2026-12-25,Midwest production,W_EPM0F_YPY_R20_MBBLD,Weekly,349,thousand barrels per day,\n2026-12-30,2026-12-25,U.S. demand,WGFUPUS2,Weekly,8672,thousand barrels per day,\n2026-12-30,2026-12-25,Other refinery,W_NA_YUP_R30_PER,Weekly,100,percent,\n2027-01-01,2026-12-24,Midwest refinery,W_NA_YUP_R20_PER,Weekly,99,percent,\n"
+        self.assertEqual(parse_advanced_report(csv,2,date(2026,12,31)),{"refinery_utilization":{"2026-12-25":94.1},"gasoline_production":{"2026-12-25":349.0},"gasoline_demand":{"2026-12-25":8672.0}})
+
+    async def test_optional_indicators_independent_of_fred_failure_and_eia_denial(self):
+        csv="Release_Date,Date,Description,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2026-12-30,2026-12-25,U.S. demand,WGFUPUS2,Weekly,8672,thousand barrels per day,\n"
+        async def fake_fetch(session,url,params=None,**kwargs):
+            if url==EIA_WPSR_URL:
+                return csv
+            if "stlouisfed.org" in url:
+                raise SourceError("FRED unavailable")
+            raise AssertionError("Denied EIA API must not be retried")
+        with patch("gas_price_forecast.sources.fetch",side_effect=fake_fetch):
+            r=await advanced_markets(None,{**DEFAULTS,"state":"OH","eia_api_key":"mock-key","fred_api_key":"mock-fred"},asyncio.to_thread,date(2026,12,31),{},{"oil":"api.eia.gov: HTTP 403"})
+        self.assertEqual(r["series"]["gasoline_demand"],{"2026-12-25":8672.0})
+        self.assertIn("regional_price",r["errors"])
+
+    def test_optional_market_data_not_counted_as_core_connection(self):
+        market={"oil":{"2026-12-29":80},"regional_price":{"2026-12-28":3.1},"gasoline_demand":{"2026-12-25":8672}}
+        latest,active,states,mode=active_market(market,DEFAULTS,"2026-12-31",{})
+        self.assertEqual(mode,"market")
+        self.assertNotIn("regional_price",states)
+        self.assertIn("regional_price",active)
+        _,disabled,_,_=active_market(market,{**DEFAULTS,"advanced_market":False},"2026-12-31",{})
+        self.assertNotIn("regional_price",disabled)
+
+class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_three_new_entities_only_and_existing_ids_preserved(self):
+        # Stub HA classes here; integration still needs an on-device HA runtime check.
+        class Base:
+            def __init__(self,c,key,name,icon):
+                self.coordinator=c
+                self._attr_unique_id=f"entry_{key}"
+                self._attr_name=name
+                self._attr_icon=icon
+            @property
+            def data(self):
+                return self.coordinator.data
+            @property
+            def available(self):
+                return True
+        class Sensor:
+            pass
+        ha_sensor=types.ModuleType("homeassistant.components.sensor")
+        ha_sensor.SensorEntity=Sensor
+        ha_sensor.SensorDeviceClass=types.SimpleNamespace(DATE="date",ENUM="enum",DURATION="duration")
+        ha_sensor.SensorStateClass=types.SimpleNamespace(MEASUREMENT="measurement")
+        gas_entity=types.ModuleType("gas_price_forecast.entity")
+        gas_entity.GasEntity=Base
+        with patch.dict(sys.modules,{"homeassistant.components.sensor":ha_sensor,"gas_price_forecast.entity":gas_entity}):
+            module=importlib.import_module("gas_price_forecast.sensor")
+            try:
+                c=types.SimpleNamespace(config={**DEFAULTS,"state":"OH"},data={"recommendation":{"action":"Fill Up Now","days_until_increase":2,"expected_increase":.18},"recommendation_fuel":"regular"})
+                hass=types.SimpleNamespace(data={"gas_price_forecast":{"entry":c}})
+                entities=[]
+                await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)
+                extras=[e for e in entities if isinstance(e,module.RecommendationSensor)]
+                self.assertEqual(len(extras),3)
+                self.assertEqual({e._attr_name:e.native_value for e in extras},{"Recommended Action":"Fill Up Now","Days Until Expected Increase":2,"Expected Price Increase":.18})
+                self.assertIn("entry_regular_confidence_7",{e._attr_unique_id for e in entities})
+                self.assertIn("entry_regular_expected_change",{e._attr_unique_id for e in entities})
+                self.assertEqual(len({e._attr_unique_id for e in entities}),len(entities))
+                c.config={**DEFAULTS,"forecast":False}
+                entities=[]
+                await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)
+                self.assertEqual(len(entities),1)
+            finally:
+                sys.modules.pop("gas_price_forecast.sensor",None)
 
 if __name__=="__main__":unittest.main()

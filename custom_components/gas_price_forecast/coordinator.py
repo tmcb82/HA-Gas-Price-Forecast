@@ -6,10 +6,11 @@ import asyncio
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
-from .const import DOMAIN, DEFAULTS
-from .sources import aaa, markets, error_message, probe_eia_api
+from .const import DOMAIN, DEFAULTS, ADVANCED_MARKET_KINDS, PADD
+from .sources import aaa, markets, error_message, probe_eia_api, advanced_markets, advanced_series
 from .forecast import shift
-from .engine import build_forecasts, active_market
+from .engine import build_forecasts, active_market, refueling_recommendation
+from .learning import record_forecasts, evaluate_ledger
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -20,6 +21,10 @@ class GasCoordinator(DataUpdateCoordinator):
         self.session=async_get_clientsession(hass)
         self.store=Store(hass,1,f"{DOMAIN}.{entry.entry_id}")
         self.history={}
+        self.observed={}
+        self.forecast_ledger={}
+        self.advanced_checked=None
+        self.advanced_errors={}
         self.market={}
         self.market_sources={}
         self.cached=None
@@ -42,9 +47,17 @@ class GasCoordinator(DataUpdateCoordinator):
         saved=await self.store.async_load() or {}
         self.history=saved.get("history",{})
         self.cached=saved.get("cached")
+        self.observed=saved.get("observed",{})
+        self.forecast_ledger=saved.get("forecast_ledger",{})
+        if self.cached and self.cached.get("day"):
+            for fuel,p in self.cached.get("prices",{}).items():
+                if "current" in p:
+                    self.observed.setdefault(fuel,{}).setdefault(self.cached["day"],p["current"])
         if saved.get("provider")==self.config["provider"]:
             self.market=saved.get("market",{})
             self.market_sources=saved.get("market_sources",{})
+            self.advanced_checked=saved.get("advanced_checked")
+            self.advanced_errors=saved.get("advanced_errors",{})
 
     async def _async_update_data(self):
         cfg=self.config
@@ -73,6 +86,7 @@ class GasCoordinator(DataUpdateCoordinator):
                             series.setdefault(shift(day,lag),values[label])
                     if "current" in values:
                         series[day]=values["current"]
+                        self.observed.setdefault(fuel,{})[day]=values["current"]
             else:
                 aaa_error="AAA returned an older publication"
         if not self.cached:
@@ -85,6 +99,19 @@ class GasCoordinator(DataUpdateCoordinator):
             for kind,series in market_result["series"].items():
                 self.market.setdefault(kind,{}).update(series)
             self.market_sources.update(market_result["sources"])
+        # Supplemental weekly data has a bounded timeout and independent errors.
+        # Once per local calendar day, and no second EIA API request after a denial.
+        if cfg["forecast"] and cfg.get("advanced_market",True) and self.advanced_checked!=now:
+            self.advanced_checked=now
+            try:
+                extra=await asyncio.wait_for(advanced_markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now),self.market,errors),timeout=22)
+                self.advanced_errors=extra["errors"]
+                for kind,series in extra["series"].items():
+                    self.market.setdefault(kind,{}).update(series)
+                self.market_sources.update(extra["sources"])
+            except Exception as exc:
+                self.advanced_errors={"advanced_market":error_message(exc)}
+        self.observed={fuel:{d:v for d,v in series.items() if cutoff<=d<=now} for fuel,series in self.observed.items()}
         self.history={fuel:{d:v for d,v in series.items() if cutoff<=d<=now} for fuel,series in self.history.items()}
         self.market={kind:{d:v for d,v in series.items() if cutoff<=d<=now} for kind,series in self.market.items()}
         latest,active,states,mode=active_market(self.market,cfg,now,self.market_sources)
@@ -103,11 +130,23 @@ class GasCoordinator(DataUpdateCoordinator):
             _LOGGER.info("Gas Price Forecast market data recovered")
         self.market_error=warning
         forecasts={}
+        # Score only previously issued forecasts with an actual target-date observation.
+        self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,{},self.observed,day,mode,cfg["threshold"],now,cfg["provider"])
+        performance=await self.hass.async_add_executor_job(evaluate_ledger,self.forecast_ledger,now,cfg["provider"],mode,cfg["threshold"])
         if cfg["forecast"] and not local_stale:
-            forecasts=await self.hass.async_add_executor_job(build_forecasts,self.history,active,day,cfg,mode)
+            forecasts=await self.hass.async_add_executor_job(build_forecasts,self.history,active,day,cfg,mode,performance)
+            self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,forecasts,self.observed,day,mode,cfg["threshold"],now,cfg["provider"])
+        action_fuel="regular" if "regular" in cfg["fuels"] else next(iter(cfg["fuels"]),None)
+        recommendation=refueling_recommendation(forecasts.get(action_fuel,{}),now)
+        indicator_specs=advanced_series(PADD[cfg["state"]])
+        advanced_observations={kind:{"date":max(self.market[kind]),"value":self.market[kind][max(self.market[kind])],
+                                     "unit":indicator_specs[kind][1],"scope":"U.S." if kind=="gasoline_demand" else f"PADD {PADD[cfg['state']]}",
+                                     "source":self.market_sources.get(kind),"status":"available" if kind in active else "stale"}
+                              for kind in ADVANCED_MARKET_KINDS if cfg.get("advanced_market",True) and self.market.get(kind)}
+        advanced_status={kind:advanced_observations.get(kind,{}).get("status","missing") for kind in ADVANCED_MARKET_KINDS} if cfg.get("advanced_market",True) else {}
         # A temporary feed failure must not require waiting the full normal polling interval.
         self.update_interval=timedelta(hours=1 if cfg["forecast"] and any(v!="available" for v in states.values()) else cfg["refresh_hours"])
-        await self.store.async_save({"history":self.history,"market":self.market,"cached":self.cached,"provider":cfg["provider"],"market_sources":self.market_sources})
+        await self.store.async_save({"history":self.history,"market":self.market,"cached":self.cached,"provider":cfg["provider"],"market_sources":self.market_sources,"observed":self.observed,"forecast_ledger":self.forecast_ledger,"advanced_checked":self.advanced_checked,"advanced_errors":self.advanced_errors})
         return {"day":day,"prices":self.cached["prices"],"forecasts":forecasts,"latest":latest,
                 "aaa_error":aaa_error,"market_error":self.market_error,"local_stale":local_stale,
-                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"history_days":{f:len(s) for f,s in self.history.items()}}
+                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"history_days":{f:len(s) for f,s in self.history.items()},"performance":performance,"recommendation":recommendation,"recommendation_fuel":action_fuel,"advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}

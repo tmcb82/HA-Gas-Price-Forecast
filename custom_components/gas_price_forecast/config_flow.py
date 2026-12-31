@@ -20,6 +20,7 @@ def settings_schema(values):
         vol.Optional("fred_api_key",default=values.get("fred_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         vol.Required("wholesale",default=values["wholesale"]):bool,
         vol.Required("regional",default=values["regional"]):bool,
+        vol.Required("advanced_market",default=values.get("advanced_market",True)):bool,
         vol.Required("threshold",default=values["threshold"]):selector.NumberSelector(selector.NumberSelectorConfig(min=.01,max=.5,step=.01,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="USD/gal")),
         vol.Required("refresh_hours",default=values["refresh_hours"]):selector.NumberSelector(selector.NumberSelectorConfig(min=3,max=24,step=1,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="h")),
     })

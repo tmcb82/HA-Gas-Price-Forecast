@@ -15,7 +15,7 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/1.0.5 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/2.0.0 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -548,3 +548,117 @@ async def markets(session, config, executor, today=None):
             if warning:
                 errors[kind] = warning
     return {"series":series,"sources":sources,"errors":errors}
+
+REGIONAL_FRED = {1:"GASREGECW",2:"GASREGMWW",3:"GASREGGCW",4:"GASREGRMW",5:"GASREGWCW"}
+
+def advanced_series(region):
+    return {
+        "regional_price":(f"EMM_EPMR_PTE_R{region}0_DPG","dollars per gallon"),
+        "refinery_utilization":(f"W_NA_YUP_R{region}0_PER","percent"),
+        "gasoline_production":(f"W_EPM0F_YPY_R{region}0_MBBLD","thousand barrels per day"),
+        "gasoline_demand":("WGFUPUS2","thousand barrels per day"),
+    }
+
+def valid_indicator(kind, value):
+    if value is None:
+        return False
+    if kind=="refinery_utilization":
+        return 0<value<=110
+    if kind=="regional_price":
+        return 0<value<30
+    return 0<=value<100000
+
+def parse_advanced_report(text, region, today=None):
+    """Parse exact regional weekly refinery series and national implied demand."""
+    today=today or date.today()
+    cutoff=(today-timedelta(days=450)).isoformat()
+    rows=csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    required={"Date","Sourcekey","Frequency","Value","Units","Suppression_Flag"}
+    if not rows.fieldnames or not required.issubset(rows.fieldnames):
+        raise SourceError("EIA advanced weekly report CSV header missing")
+    lookup={series:(kind,unit) for kind,(series,unit) in advanced_series(region).items() if kind!="regional_price"}
+    result={}
+    for row in rows:
+        match=lookup.get(row.get("Sourcekey"))
+        if not match or row.get("Frequency")!="Weekly" or (row.get("Suppression_Flag") or "").strip():
+            continue
+        kind,unit=match
+        if row.get("Units")!=unit:
+            continue
+        try:
+            day=date.fromisoformat(row["Date"]).isoformat()
+            release=date.fromisoformat(row.get("Release_Date") or day).isoformat()
+        except (ValueError,TypeError):
+            continue
+        value=number(row.get("Value"))
+        if cutoff<=day<=release<=today.isoformat() and valid_indicator(kind,value):
+            result.setdefault(kind,{})[day]=value
+    return result
+
+async def advanced_markets(session, cfg, executor, today, existing, base_errors):
+    """Weekly optional inputs; one bounded EIA historical request per daily refresh."""
+    region=PADD[cfg["state"]]
+    symbol=REGIONAL_FRED[region]
+    fred_key=(cfg.get("fred_api_key") or "").strip()
+    eia_key=(cfg.get("eia_api_key") or "").strip()
+    report={"series":{},"sources":{},"errors":{}}
+    specs=advanced_series(region)
+    async def get_regional():
+        warning=None
+        if fred_key:
+            try:
+                payload=await fetch(session,FRED_API_URL,{"series_id":symbol,"api_key":fred_key,
+                    "file_type":"json","observation_start":(today-timedelta(days=450)).isoformat(),
+                    "observation_end":today.isoformat()},json=True,timeout=9)
+                return await executor(parse_fred_api,payload,today),"FRED API regional retail",None
+            except SourceError as exc:
+                warning=error_message(exc)
+        try:
+            raw=await fetch(session,FRED_URL,{"id":symbol,"cosd":(today-timedelta(days=450)).isoformat(),
+                      "coed":today.isoformat()},accept="text/csv, */*;q=0.8",timeout=9)
+            return await executor(parse_fred,raw,symbol),"EIA regional retail via FRED",warning
+        except SourceError as exc:
+            raise SourceError("; ".join(v for v in (warning,error_message(exc)) if v)) from None
+    async def get_report():
+        raw=await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=15)
+        return await executor(parse_advanced_report,raw,region,today)
+    jobs={"regional_price":get_regional(),"report":get_report()}
+    denied=any("api.eia.gov: HTTP 403" in str(v) or "api.eia.gov: HTTP 429" in str(v) for v in base_errors.values())
+    # Gradually fill historical data without multiplying polling traffic.
+    if eia_key and not denied:
+        kinds=list(specs)
+        kind=kinds[today.toordinal()%len(kinds)]
+        if len(existing.get(kind,{}))<45:
+            series=specs[kind][0]
+            # All four are documented legacy series IDs served by the official v2 adapter.
+            async def get_history():
+                url,params=eia_request(series,True,"legacy")
+                payload=await fetch(session,url,{"api_key":eia_key,**params},json=True,timeout=15)
+                return await executor(parse_eia_api,payload,series,today)
+            jobs["history:"+kind]=get_history()
+    results=await asyncio.gather(*jobs.values(),return_exceptions=True)
+    for name,value in zip(jobs,results):
+        if isinstance(value,Exception):
+            report["errors"][name]=error_message(value)
+            continue
+        if name=="report":
+            for kind,series in value.items():
+                report["series"].setdefault(kind,{}).update(series)
+                report["sources"][kind]="EIA weekly petroleum report"
+            for kind in specs.keys()-{"regional_price"}-value.keys():
+                report["errors"][kind]="EIA weekly report series missing"
+        else:
+            kind=name.split(":")[-1]
+            series,label,warning=value if name=="regional_price" else (value,"EIA API historical",None)
+            series={d:v for d,v in series.items() if valid_indicator(kind,v)}
+            if warning:
+                report["errors"][kind]=warning
+            if series:
+                # Retain the newest published report values when there is overlap.
+                current=report["series"].get(kind,{})
+                report["series"][kind]={**series,**current}
+                if not current or max(series)>max(current):
+                    report["sources"][kind]=label
+            else:
+                report["errors"][kind]="No usable indicator observations"
+    return report

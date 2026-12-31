@@ -1,12 +1,13 @@
 """Source availability and forecast orchestration, independent of Home Assistant."""
+from datetime import date
 from .forecast import forecast, shift
-from .const import HORIZONS
+from .const import HORIZONS,ADVANCED_MARKET_KINDS
 
-def build_forecasts(history, market, day, config, mode="market"):
+def build_forecasts(history, market, day, config, mode="market", performance=None):
     result = {}
     for fuel,series in history.items():
         if fuel in config["fuels"] and day in series:
-            predictions=forecast(series,market,day,config["provider"],config["threshold"],fuel,force_provisional=mode!="market")
+            predictions=forecast(series,market,day,config["provider"],config["threshold"],fuel,force_provisional=mode!="market",live=(performance or {}).get(fuel,{}))
             for prediction in predictions.values():
                 prediction["data_mode"]=mode
             result[fuel]=predictions
@@ -35,6 +36,11 @@ def active_market(market, cfg, now, source_names):
     else:
         mode="local_only"
         active={}
+    if cfg.get("advanced_market",True):
+        for kind in ADVANCED_MARKET_KINDS:
+            values=market.get(kind,{})
+            if values and shift(now,-21)<=max(values)<=now:
+                active[kind]=values
     return latest,active,states,mode
 
 
@@ -60,3 +66,31 @@ def confidence_presentation(prediction):
     if prediction.get("confidence_reason") == "insufficient_history":
         return "Collecting data", None
     return None, None
+
+def refueling_recommendation(predictions, now):
+    """Use the first future threshold crossing, not an invented event date."""
+    future=[(h,predictions[str(h)]) for h in HORIZONS if str(h) in predictions and predictions[str(h)].get("date","")>=now]
+    increase=next(((h,p) for h,p in future if p.get("trend")=="rising"),None)
+    first_change=next(((h,p) for h,p in future if p.get("trend") in ("rising","falling")),None)
+    result={"action":None,"days_until_increase":None,"expected_increase":None,"increase_date":None,"decision_reason":"forecast_missing"}
+    if not future:
+        return result
+    if increase:
+        h,p=increase
+        result.update(days_until_increase=(date.fromisoformat(p["date"])-date.fromisoformat(now)).days,
+                      expected_increase=p["change"],increase_date=p["date"],
+                      increase_confidence=p.get("confidence"),increase_provisional=p.get("method")=="provisional")
+    target=first_change[1] if first_change else future[-1][1]
+    if target.get("confidence_reason")=="insufficient_history":
+        result.update(action="Collecting data",decision_reason="insufficient_history")
+    elif target.get("method")=="provisional" or target.get("confidence") is None or target["confidence"]<55:
+        result.update(action="Monitor Prices",decision_reason="unvalidated_or_low_confidence")
+    elif first_change:
+        horizon,change=first_change
+        remaining=(date.fromisoformat(change["date"])-date.fromisoformat(now)).days
+        action=("Fill Up Now" if change["trend"]=="rising" else "Wait") if remaining<=3 else "Monitor Prices"
+        result.update(action=action,decision_reason="near_term_forecast" if remaining<=3 else "change_beyond_three_days")
+    else:
+        trusted=all(p.get("method")!="provisional" and p.get("confidence") is not None and p["confidence"]>=55 for _,p in future)
+        result.update(action="No Change Expected" if trusted else "Monitor Prices",decision_reason="no_significant_change" if trusted else "unvalidated_or_low_confidence")
+    return result

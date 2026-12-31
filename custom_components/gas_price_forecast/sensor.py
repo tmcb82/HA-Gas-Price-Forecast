@@ -17,6 +17,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
             for h in HORIZONS:
                 entities.append(ForecastSensor(c,fuel,"price",h))
     if c.config["forecast"]:
+        entities.extend([RecommendationSensor(c,kind) for kind in ("action","days_until_increase","expected_increase")])
         entities.append(SourceStatusSensor(c))
         entities.append(MarketSensor(c,"oil","Crude oil price","USD/bbl"))
         if c.config["wholesale"]:
@@ -79,6 +80,9 @@ class ForecastSensor(GasEntity,SensorEntity):
     def extra_state_attributes(self):
         p=self.predictions.get(str(self.horizon),{})
         attrs={**p,"source_date":self.data.get("day"),"market_provider":self.coordinator.config["provider"],"forecast_mode":self.data.get("forecast_mode"),"market_warning":self.data.get("market_error"),"threshold":self.coordinator.config["threshold"]}
+        if self.kind in ("forecast","confidence"):
+            performance=self.data.get("performance",{}).get(self.fuel,{}).get(str(self.horizon),{})
+            attrs["live_evaluation"]={k:performance[k] for k in ("count","validated_count","mae","direction_accuracy") if k in performance}
         if self.kind in ("forecast","change_date"):
             attrs["forecasts"]=self.predictions
             attrs["timing_note"]="First modeled horizon crossing the selected threshold; not an exact event date."
@@ -135,6 +139,37 @@ class ExpectedChangeSensor(GasEntity, SensorEntity):
                 "threshold": self.coordinator.config["threshold"],
                 "provisional": prediction.get("method") == "provisional" if state else None}
 
+class RecommendationSensor(GasEntity,SensorEntity):
+    def __init__(self,c,kind):
+        names={"action":("Recommended Action","mdi:gas-station"),
+               "days_until_increase":("Days Until Expected Increase","mdi:calendar-clock"),
+               "expected_increase":("Expected Price Increase","mdi:trending-up")}
+        name,icon=names[kind]
+        super().__init__(c,kind,name,icon)
+        self.kind=kind
+        if kind=="action":
+            self._attr_device_class=SensorDeviceClass.ENUM
+            self._attr_options=["Fill Up Now","Wait","Monitor Prices","No Change Expected","Collecting data"]
+        elif kind=="days_until_increase":
+            self._attr_native_unit_of_measurement="d"
+            self._attr_device_class=SensorDeviceClass.DURATION
+        else:
+            self._attr_native_unit_of_measurement="USD/gal"
+            self._attr_suggested_display_precision=3
+
+    @property
+    def native_value(self):
+        return self.data.get("recommendation",{}).get(self.kind)
+
+    @property
+    def extra_state_attributes(self):
+        result=self.data.get("recommendation",{})
+        return {**result,"fuel":self.data.get("recommendation_fuel"),
+                "source_date":self.data.get("day"),"forecast_mode":self.data.get("forecast_mode"),
+                "threshold":self.coordinator.config["threshold"],
+                "timing_note":"Earliest modeled net increase, not a guaranteed event date."}
+
+
 class MarketSensor(GasEntity,SensorEntity):
     _attr_state_class=SensorStateClass.MEASUREMENT
     def __init__(self,c,kind,name,unit):
@@ -186,5 +221,9 @@ class SourceStatusSensor(GasEntity,SensorEntity):
                 "market_states":self.data.get("market_states",{}),
                 "market_errors":self.data.get("market_errors",{}),
                 "market_observations":{k:v["date"] for k,v in self.data.get("latest",{}).items()},
+                "advanced_market_observations":self.data.get("advanced_observations",{}),
+                "advanced_market_status":self.data.get("advanced_status",{}),
+                "advanced_market_errors":self.data.get("advanced_errors",{}),
+                "advanced_market_checked":self.data.get("advanced_checked"),
                 "forecast_mode":self.data.get("forecast_mode"),
                 "last_checked":self.data.get("updated_at")}

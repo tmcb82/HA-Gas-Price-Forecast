@@ -17,6 +17,7 @@ PADD = {state: region for region, states in {
     5: "AK AZ CA HI NV OR WA",
 }.items() for state in states.split()}
 HORIZONS = (1, 3, 7, 14)
+ADVANCED_MARKET_KINDS = ("regional_price","refinery_utilization","gasoline_production","gasoline_demand")
 TREND_STATES = ("rising", "falling", "stable")
 SOURCE_STATUS_STATES = ("initializing", "connected", "partial", "market_data_unavailable")
-DEFAULTS = {"fuels": ["regular"], "forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "threshold": 0.05, "refresh_hours": 6}
+DEFAULTS = {"fuels": ["regular"], "forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "advanced_market": True, "threshold": 0.05, "refresh_hours": 6}
