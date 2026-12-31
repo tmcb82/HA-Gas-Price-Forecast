@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.2 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v1.0.3 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -105,9 +105,15 @@ The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the s
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
 
+## v1.0.3: Simplified official EIA API requests
+
+When the API key works in a browser but Home Assistant returns HTTP 403, try this update. It uses only the key and a bounded observation count with the official series endpoint, matching the browser's successful request format. Observations are filtered locally to the retention window. The API's error response is classified using a fixed allowlist of error codes; HTML denial pages and unknown response formats are reported separately without logging the key or raw response body. The Data Source Status entity additionally shows whether an EIA key is configured. If the API still responds with an HTML denial page, access may differ between the browser and the HA host; contact the network administrator or EIA support rather than repeatedly retrying.
+
+The user's successful WTI response was verified with the response parser, and the simplified query parameters were tested with fixtures. The updated request has not yet been verified on that Home Assistant host.
+
 ## Validation status
 
-- Python compile checks and standalone test suite (23 tests) passed, including simulated source failures, independent fetches, fallback recovery and local-only forecasting.
+- Python compile checks and standalone test suite (25 tests) passed, including simulated source failures, independent fetches, fallback recovery and local-only forecasting.
 - Public live AAA Ohio and California HTML and EIA WTI, New York Harbor regular gasoline, and Midwest weekly stock HTML retrieved and parsed successfully. The v1.0.1 async source client also successfully retrieved all three EIA data series and Columbus AAA prices; both FRED CSV feeds and the Midwest summary fallback were independently retrieved and parsed. Other states and supply regions were not exhaustively tested.
 - Trading Economics parser was tested with representative API response fixtures only; no subscribed key was available for end-to-end API verification.
 - Full Home Assistant installation and HACS download were **not** tested on a running HA instance. A local HA dependency installation was attempted but a native extension could not compile without Python development headers. Please treat this as an initial release and verify the config flow and sensors in your installation.

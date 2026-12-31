@@ -5,6 +5,7 @@ import math
 import re
 import asyncio
 import csv
+import json as jsonlib
 import io
 from urllib.parse import urlsplit
 
@@ -202,12 +203,44 @@ def error_message(error):
     # Only SourceError messages created locally are safe for logs, never raw URLs or keys.
     return str(error) if isinstance(error, SourceError) else type(error).__name__
 
+EIA_ERROR_CODES = frozenset({
+    "API_KEY_MISSING", "API_KEY_INVALID", "API_KEY_DISABLED",
+    "API_KEY_UNAUTHORIZED", "API_KEY_UNVERIFIED", "OVER_RATE_LIMIT",
+    "HTTPS_REQUIRED", "NOT_FOUND",
+})
+
+def eia_http_detail(body, content_type):
+    """Classify an EIA error without echoing any keys, URLs, headers or body text."""
+    content_type=(content_type or "").lower()
+    raw=body.decode("utf-8",errors="replace").lstrip()
+    if "json" in content_type or raw.startswith("{"):
+        try:
+            parsed=jsonlib.loads(raw)
+            error=parsed.get("error",{}) if isinstance(parsed,dict) else {}
+            code=error.get("code") if isinstance(error,dict) else None
+            if isinstance(code,str) and code in EIA_ERROR_CODES:
+                return code
+        except (ValueError,TypeError):
+            pass
+        return "JSON error (no recognized API error code)"
+    if "html" in content_type or raw.lower().startswith(("<!doctype html","<html")):
+        return "HTML denial page (not an API key error response)"
+    return "Non-JSON response"
+
 async def fetch(session, url, params=None, json=False, accept=None, timeout=20):
     host = urlsplit(url).hostname
     try:
         async with session.get(url, params=params, timeout=timeout, headers={"User-Agent": "HomeAssistant-GasPriceForecast/1.0", "Accept": accept or ("application/json" if json else "text/html, */*;q=0.8")}) as response:
             if response.status != 200:
-                raise SourceError(f"{host}: HTTP {response.status}")
+                message=f"{host}: HTTP {response.status}"
+                if host=="api.eia.gov":
+                    try:
+                        body=await response.content.read(8192)
+                        detail=eia_http_detail(body,response.headers.get("Content-Type",""))
+                        message+=f" ({detail})"
+                    except Exception:
+                        message+=" (response detail unavailable)"
+                raise SourceError(message)
             return await response.json(content_type=None) if json else await response.text()
     except SourceError:
         raise
@@ -254,7 +287,9 @@ async def eia_api(session, series, executor, key, weekly=False, today=None):
     today=today or date.today()
     frequency="W" if weekly else "D"
     url=EIA_API_URL+f"PET.{series}.{frequency}"
-    payload=await fetch(session,url,{"api_key":key,"start":(today-timedelta(days=450)).isoformat(),"end":today.isoformat(),"length":500,"sort[0][column]":"period","sort[0][direction]":"desc"},json=True,timeout=25)
+    # The seriesid endpoint defaults to newest-first. Keep query parameters
+    # minimal, like the successful browser request, then trim locally.
+    payload=await fetch(session,url,{"api_key":key,"length":70 if weekly else 350},json=True,timeout=25)
     return await executor(parse_eia_api,payload,series,today)
 
 def parse_te_history(rows):
@@ -334,10 +369,10 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
     except Exception as exc:
         message=error_message(exc)
         errors.append(message)
-        primary_forbidden = "www.eia.gov: HTTP 403" in message
+        primary_forbidden = any(f"{host}: HTTP 403" in message for host in ("www.eia.gov","api.eia.gov"))
     # Do not repeat a forbidden website request for weekly inventory.
     if weekly and primary_forbidden:
-        return {},None,"; ".join(errors)+"; official EIA API key recommended"
+        return {},None,"; ".join(errors)+("; no independent inventory fallback" if eia_key else "; official EIA API key recommended")
     try:
         if weekly:
             region = series[-2]

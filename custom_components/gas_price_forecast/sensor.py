@@ -122,6 +122,7 @@ class SourceStatusSensor(GasEntity,SensorEntity):
         return {"retail_source":"AAA","retail_date":self.data.get("day"),
                 "retail_warning":self.data.get("aaa_error"),
                 "market_provider":self.coordinator.config["provider"],
+                "eia_api_key_configured":bool((self.coordinator.config.get("eia_api_key") or "").strip()),
                 "market_sources":self.data.get("market_sources",{}),
                 "market_states":self.data.get("market_states",{}),
                 "market_errors":self.data.get("market_errors",{}),

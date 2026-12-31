@@ -16,7 +16,7 @@ sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS
-from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api
+from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail
 from gas_price_forecast.engine import active_market,build_forecasts
 
 class SourcesTest(unittest.TestCase):
@@ -144,8 +144,21 @@ class EIAApiTests(unittest.IsolatedAsyncioTestCase):
             result=await eia_api(None,"WGTSTP21",asyncio.to_thread,"test-key",True,date(2026,12,31))
             args=fetch.await_args.args
             self.assertEqual(args[1],"https://api.eia.gov/v2/seriesid/PET.WGTSTP21.W")
-            self.assertEqual(args[2]["api_key"],"test-key")
+            self.assertEqual(args[2],{"api_key":"test-key","length":70})
         self.assertEqual(result,{"2026-12-25":48831})
+
+    async def test_minimal_daily_request_user_response(self):
+        response={"response":{"total":10324,"dateFormat":"YYYY-MM-DD","frequency":"daily","data":[{"period":"2026-12-29","series":"RWTC","value":80.9,"units":"$/BBL"}]},"request":{"command":"/v2/seriesid/PET.RWTC.D","params":{"sort":[{"column":"period","direction":"desc"}]}}}
+        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value=response)) as fetch:
+            result=await eia_api(None,"RWTC",asyncio.to_thread,"test-key",False,date(2026,12,31))
+            self.assertEqual(fetch.await_args.args[2],{"api_key":"test-key","length":350})
+        self.assertEqual(result,{"2026-12-29":80.9})
+
+    def test_sanitized_error_categories(self):
+        self.assertEqual(eia_http_detail(b'{"error":{"code":"API_KEY_INVALID","message":"test-key"}}',"application/json"),"API_KEY_INVALID")
+        self.assertEqual(eia_http_detail(b'{"error":{"code":"secret-example","message":"test-key"}}',"application/json"),"JSON error (no recognized API error code)")
+        self.assertEqual(eia_http_detail(b'<html>test-key</html>',"text/html"),"HTML denial page (not an API key error response)")
+        self.assertNotIn("test-key",eia_http_detail(b'test-key',"text/plain"))
 
     async def test_api_takes_precedence(self):
         with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(return_value={"2026-12-29":80.9})) as api, patch("gas_price_forecast.sources.eia",new=AsyncMock()) as web:
