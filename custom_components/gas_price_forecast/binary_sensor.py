@@ -5,7 +5,7 @@ from .entity import GasEntity
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
     if c.config["forecast"]:
-        async_add_entities([PriceAlert(c,fuel,trend) for fuel in c.config["fuels"] for trend in ("rising","falling")])
+        async_add_entities([PriceAlert(c,fuel,trend) for fuel in c.config["fuels"] if fuel != "regular" for trend in ("rising","falling")])
 
 class PriceAlert(GasEntity,BinarySensorEntity):
     def __init__(self,c,fuel,trend):

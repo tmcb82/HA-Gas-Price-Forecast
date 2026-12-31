@@ -2,6 +2,7 @@ from datetime import date
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from .const import DOMAIN,FUELS,HORIZONS,PADD
 from .entity import GasEntity
+from .engine import expected_change
 
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
@@ -9,6 +10,8 @@ async def async_setup_entry(hass,entry,async_add_entities):
     for fuel in c.config["fuels"]:
         entities.append(PriceSensor(c,fuel))
         if c.config["forecast"]:
+            if fuel == "regular":
+                entities.append(ExpectedChangeSensor(c))
             for kind in ("trend","change","change_date","confidence","forecast"):
                 entities.append(ForecastSensor(c,fuel,kind))
             for h in HORIZONS:
@@ -81,6 +84,39 @@ class ForecastSensor(GasEntity,SensorEntity):
             attrs["forecasts"]=self.predictions
             attrs["timing_note"]="First modeled horizon crossing the selected threshold; not an exact event date."
         return attrs
+
+class ExpectedChangeSensor(GasEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["Increase", "Decrease", "No Change"]
+
+    def __init__(self, coordinator):
+        super().__init__(coordinator, "regular_expected_change", "Expected Change", "mdi:trending-neutral")
+
+    @property
+    def result(self):
+        return expected_change(self.data.get("forecasts", {}).get("regular", {}))
+
+    @property
+    def available(self):
+        return super().available and self.native_value is not None
+
+    @property
+    def native_value(self):
+        return self.result[0]
+
+    @property
+    def icon(self):
+        return {"Increase": "mdi:trending-up", "Decrease": "mdi:trending-down"}.get(self.native_value, "mdi:trending-neutral")
+
+    @property
+    def extra_state_attributes(self):
+        state, horizon, prediction = self.result
+        return {**prediction, "horizon_days": horizon,
+                "expected_change_date": prediction.get("date") if state in ("Increase", "Decrease") else None,
+                "source_date": self.data.get("day"),
+                "forecast_mode": self.data.get("forecast_mode"),
+                "threshold": self.coordinator.config["threshold"],
+                "provisional": prediction.get("method") == "provisional" if state else None}
 
 class MarketSensor(GasEntity,SensorEntity):
     _attr_state_class=SensorStateClass.MEASUREMENT

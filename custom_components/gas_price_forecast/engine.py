@@ -1,5 +1,6 @@
 """Source availability and forecast orchestration, independent of Home Assistant."""
 from .forecast import forecast, shift
+from .const import HORIZONS
 
 def build_forecasts(history, market, day, config, mode="market"):
     result = {}
@@ -36,3 +37,16 @@ def active_market(market, cfg, now, source_names):
         active={}
     return latest,active,states,mode
 
+
+
+def expected_change(predictions):
+    """Earliest significant direction, or No Change across every forecast horizon."""
+    for horizon in HORIZONS:
+        prediction = predictions.get(str(horizon), {})
+        direction = prediction.get("trend")
+        if direction in ("rising", "falling"):
+            return ("Increase" if direction == "rising" else "Decrease", horizon, prediction)
+        if direction != "stable":
+            return None, None, {}
+    horizon = HORIZONS[-1]
+    return "No Change", horizon, predictions[str(horizon)]

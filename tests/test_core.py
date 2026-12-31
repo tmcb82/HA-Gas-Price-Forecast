@@ -17,7 +17,7 @@ from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekl
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL
-from gas_price_forecast.engine import active_market,build_forecasts
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -280,5 +280,22 @@ class EIADiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data,{"2026-12-25":48831})
         self.assertEqual(label,"EIA weekly petroleum report")
         self.assertIn("403",warning)
+
+class ExpectedChangeTests(unittest.TestCase):
+    def test_earliest_increase_wins_over_later_decrease(self):
+        predictions={"1":{"trend":"stable"},"3":{"trend":"rising","change":.1},"7":{"trend":"falling"},"14":{"trend":"falling"}}
+        self.assertEqual(expected_change(predictions),("Increase",3,predictions["3"]))
+
+    def test_earliest_decrease_wins_over_later_increase(self):
+        predictions={"1":{"trend":"falling"},"3":{"trend":"rising"},"7":{"trend":"stable"},"14":{"trend":"stable"}}
+        self.assertEqual(expected_change(predictions),("Decrease",1,predictions["1"]))
+
+    def test_all_horizons_stable(self):
+        predictions={str(h):{"trend":"stable"} for h in (1,3,7,14)}
+        self.assertEqual(expected_change(predictions),("No Change",14,predictions["14"]))
+
+    def test_missing_or_incomplete_forecast(self):
+        self.assertEqual(expected_change({}),(None,None,{}))
+        self.assertEqual(expected_change({"1":{"trend":"stable"}}),(None,None,{}))
 
 if __name__=="__main__":unittest.main()

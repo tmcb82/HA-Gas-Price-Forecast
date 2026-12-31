@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.5 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v1.0.6 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -49,14 +49,14 @@ For each selected grade:
 - Predicted 7-day change and trend
 - First significant-change forecast date (earliest horizon crossing the threshold)
 - Forecast confidence (empirical validation result, unknown during startup)
-- Price increase/decrease binary sensors suitable for automations
+- Regular fuel: one **Expected Change** sensor (Increase, Decrease, or No Change); other selected grades retain their increase/decrease binary sensors
 - Data source status diagnostic sensor (per-source state, exact sanitized error, last observation date, active provider and forecast mode)
 
 Market sensors report oil (USD/bbl), optional gasoline (USD/gal), and regional supply (thousand barrels). Multiple config entries create separate HA devices and entity IDs. HA may choose different entity ID slugs; use the entity picker.
 
 ## Native automation
 
-In Home Assistant, go to **Settings → Automations & scenes → Create automation → Create new automation**. Add a State trigger, select the relevant price increase expected binary sensor, and set the transition to On. Add an optional template condition (or an attribute condition via the UI) to require that its `provisional` attribute is false. Add a notification action for your mobile app and save. Repeat for the decrease sensor if desired. Notifications are opt-in; no messages are sent until you configure an automation.
+In Home Assistant, go to **Settings → Automations & scenes → Create automation → Create new automation**. Add a State trigger, select the regular fuel **Expected Change** sensor, and set the To state to **Increase** or **Decrease**. Add an optional template condition (or an attribute condition via the UI) to require that its `provisional` attribute is false. Add a notification action for your mobile app and save. For other grades, use the appropriate increase/decrease binary sensor with a transition to On. Notifications are opt-in; no messages are sent until you configure an automation.
 
 The primary price sensors include AAA publication date, yesterday/week/month/year comparisons, changes, and record high when reported. Forecast attributes include the estimated change, trend, horizon, model method, training/validation sample counts, estimated interval when available, and source status.
 
@@ -67,7 +67,7 @@ The primary price sensors include AAA publication date, yesterday/week/month/yea
 - For each horizon, a regularized regression learns from historical retail changes, market changes with conservative publication lags, optional stock changes, day of week, season and recent retail price-jump patterns.
 - Once sufficient matched observations exist, the model uses a chronological holdout with target-date purging and compares its mean absolute error against a no-change baseline. If the fitted model is worse, the forecast uses the persistence baseline. Confidence is the fraction of holdout residual-based outcomes matching the forecast direction; not a guaranteed calibrated probability. Estimated ranges are empirical 10th–90th residual quantiles, not guaranteed coverage.
 - Forecasts are experimental. Abrupt changes, refinery outages, taxes, holiday travel, market shocks, and local competition can defeat predictions. Do not interpret estimated change timing as a guaranteed date. Longer local history (several months or more) improves the ability to evaluate local cycles but does not guarantee improved accuracy.
-- Alerts may be provisional; the binary sensor attributes distinguish provisional status. For automations that need validated predictions, check the `provisional` attribute before sending a notification.
+- Alerts may be provisional; the Expected Change and binary sensor attributes distinguish provisional status. For automations that need validated predictions, check the `provisional` attribute before sending a notification.
 - If AAA temporarily fails, the last known observation is retained, with a warning and date; data becomes unavailable when older than one day. If oil data is missing or more than 10 calendar days old, forecasts continue as explicitly provisional: partial_market when wholesale is fresh, otherwise local_only. No missing market price is fabricated. Actual market sensors remain unavailable when their own data is missing or stale. Optional market series are fetched independently. In case of failures, missing sources are retried hourly. EIA oil and wholesale have a FRED fallback for the same EIA series; regional inventory can use the EIA weekly petroleum report.
 - The EIA source is official historical WTI spot data and New York Harbor regular conventional gasoline spot data, not today's futures settlement or a regional retail quote. Trading Economics uses its commodity benchmark history, which can be CFD-derived and may differ from spot/futures data.
 - This integration is not affiliated with AAA, OPIS, Trading Economics or EIA. Verify source permissions and subscription terms before automated use, distribution or public release; the public availability of a webpage is not itself an authorization to collect or redistribute its data. No source access controls are bypassed.
@@ -104,6 +104,10 @@ If the market status shows EIA HTTP 403, the market data website is refusing the
 The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
+## v1.0.6: Expected Change sensor
+
+The regular-gas increase and decrease binary sensors are replaced with one **Expected Change** enum sensor: **Increase**, **Decrease**, or **No Change**. It reports the first significant change among the 1-, 3-, 7-, and 14-day horizons, consistent with the configured threshold and next significant-change date. If all horizons are stable, it reports No Change; if the forecasts are missing, it is unavailable rather than implying stable prices. Other grades retain their existing alerts, and all other sensors remain unchanged. The two legacy regular binary sensors are removed from the entity registry on setup. Update any automations or dashboard references to those old entity IDs to use the new sensor and its text states instead.
 
 ## v1.0.5: EIA connection recovery and UI diagnostics
 
