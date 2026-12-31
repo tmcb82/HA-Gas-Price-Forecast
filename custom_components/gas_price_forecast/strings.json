@@ -28,7 +28,8 @@
           "threshold": "Minimum significant price change",
           "refresh_hours": "Refresh interval",
           "eia_api_key": "EIA API key (optional, free)",
-          "fred_api_key": "FRED API key (free; optional EIA fallback)"
+          "fred_api_key": "FRED API key (free; optional EIA fallback)",
+          "eia_route": "EIA API request format"
         },
         "data_description": {
           "fuels": "Select one or more fuel grades.",
@@ -36,10 +37,11 @@
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
           "threshold": "Minimum absolute projected change, in dollars per gallon.",
-          "regional": "Regional PADD gasoline inventory still requires EIA; disable if unavailable.",
+          "regional": "Regional PADD gasoline inventories use EIA, including its official weekly publication as a fallback.",
           "refresh_hours": "AAA publishes daily; market data can change on business days.",
           "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat.",
-          "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys."
+          "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
+          "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button."
         }
       }
     },
@@ -68,7 +70,8 @@
           "threshold": "Minimum significant price change",
           "refresh_hours": "Refresh interval",
           "eia_api_key": "EIA API key (optional, free)",
-          "fred_api_key": "FRED API key (free; optional EIA fallback)"
+          "fred_api_key": "FRED API key (free; optional EIA fallback)",
+          "eia_route": "EIA API request format"
         },
         "data_description": {
           "fuels": "Select one or more fuel grades.",
@@ -76,10 +79,11 @@
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
           "threshold": "Minimum absolute projected change, in dollars per gallon.",
-          "regional": "Regional PADD gasoline inventory still requires EIA; disable if unavailable.",
+          "regional": "Regional PADD gasoline inventories use EIA, including its official weekly publication as a fallback.",
           "refresh_hours": "AAA publishes daily; market data can change on business days.",
           "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat.",
-          "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys."
+          "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
+          "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button."
         }
       }
     },

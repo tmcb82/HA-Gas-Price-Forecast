@@ -7,7 +7,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from .const import DOMAIN, DEFAULTS
-from .sources import aaa, markets, error_message
+from .sources import aaa, markets, error_message, probe_eia_api
 from .forecast import shift
 from .engine import build_forecasts, active_market
 
@@ -24,7 +24,19 @@ class GasCoordinator(DataUpdateCoordinator):
         self.market_sources={}
         self.cached=None
         self.market_error=None
+        self.eia_test=None
+        self.eia_test_lock=asyncio.Lock()
         super().__init__(hass,_LOGGER,name=f"{DOMAIN} {entry.title}",update_interval=timedelta(hours=self.config["refresh_hours"]))
+
+    async def async_test_eia(self):
+        if self.eia_test_lock.locked():
+            return
+        async with self.eia_test_lock:
+            now=datetime.now(ZoneInfo("America/New_York")).date()
+            key=(self.config.get("eia_api_key") or "").strip()
+            self.eia_test=await probe_eia_api(self.session,self.hass.async_add_executor_job,key,self.config["eia_route"],now)
+            self.eia_test["checked_at"]=datetime.now(timezone.utc).isoformat()
+            self.async_update_listeners()
 
     async def async_load(self):
         saved=await self.store.async_load() or {}

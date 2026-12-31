@@ -16,7 +16,7 @@ sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS
-from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api
+from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL
 from gas_price_forecast.engine import active_market,build_forecasts
 
 class SourcesTest(unittest.TestCase):
@@ -180,11 +180,13 @@ class EIAApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("test-key",warning)
 
     async def test_no_repeat_forbidden_stock_website(self):
-        with patch("gas_price_forecast.sources.eia",new=AsyncMock(side_effect=SourceError("www.eia.gov: HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock()) as fallback:
+        with patch("gas_price_forecast.sources.eia",new=AsyncMock(side_effect=SourceError("www.eia.gov: HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock(side_effect=SourceError("ir.eia.gov: HTTP 403"))) as fallback:
             data,label,warning=await eia_resilient(None,"WGTSTP21",asyncio.to_thread,weekly=True,today=date(2026,12,31))
-            fallback.assert_not_awaited()
+            fallback.assert_awaited_once()
+            self.assertEqual(fallback.await_args.args[1],EIA_WPSR_URL)
         self.assertEqual(data,{})
-        self.assertIn("API key recommended",warning)
+        self.assertIn("www.eia.gov: HTTP 403",warning)
+        self.assertIn("ir.eia.gov: HTTP 403",warning)
 
 class FREDApiTests(unittest.IsolatedAsyncioTestCase):
     def test_parse_fred_api(self):
@@ -231,5 +233,52 @@ class FREDApiTests(unittest.IsolatedAsyncioTestCase):
         local={"2026-12-31":3,"2026-12-30":2.98,"2026-12-24":2.9}
         market={"oil":{"2026-12-28":80.9,"2026-12-30":100}}
         self.assertEqual(forecast(local,market,"2026-12-31","eia",.05),forecast(local,market,"2026-12-31","fred",.05))
+
+class EIADiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    def test_native_api_route(self):
+        url,p=eia_request("RWTC",route="native",length=1)
+        self.assertEqual(url,"https://api.eia.gov/v2/petroleum/pri/spt/data/")
+        self.assertEqual(p,{"frequency":"daily","data[0]":"value","facets[series][]":"RWTC","sort[0][column]":"period","sort[0][direction]":"desc","length":1})
+        url,p=eia_request("WGTSTP21",weekly=True,route="native")
+        self.assertEqual(url,"https://api.eia.gov/v2/petroleum/stoc/wstk/data/")
+        self.assertEqual(p["frequency"],"weekly")
+        self.assertEqual(p["facets[series][]"],"WGTSTP21")
+
+    async def test_ui_connection_uses_single_observation(self):
+        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value={"response":{"data":[{"series":"RWTC","period":"2026-12-29","value":"80.9"}]}})) as fetch:
+            r=await probe_eia_api(None,asyncio.to_thread,"test-key","native",date(2026,12,31))
+            self.assertEqual(fetch.await_args.args[2]["length"],1)
+        self.assertEqual(r,{"status":"connected","route":"native","observation_date":"2026-12-29","value":80.9})
+        self.assertNotIn("test-key",str(r))
+
+    async def test_ui_connection_missing_key_and_denial(self):
+        with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403"))) as api:
+            self.assertEqual((await probe_eia_api(None,asyncio.to_thread,"","legacy"))["status"],"no_api_key")
+            api.assert_not_awaited()
+            r=await probe_eia_api(None,asyncio.to_thread,"test-key","legacy")
+        self.assertEqual(r,{"status":"failed","route":"legacy","error":"api.eia.gov: HTTP 403"})
+
+    async def test_gate_defers_after_403(self):
+        gate=EiaRequestGate()
+        with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403 (HTML denial page)"))) as api:
+            for series,weekly in (("RWTC",False),("WGTSTP21",True)):
+                with self.assertRaises(SourceError):
+                    await gate.call(None,series,asyncio.to_thread,"test-key",weekly,date(2026,12,31),"native")
+            api.assert_awaited_once()
+
+    def test_wpsr_exact_weekly_stock_series(self):
+        csv="Release_Date,Date,Description,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2026-12-30,2026-12-25,Midwest,WGTSTP21,Weekly,48831.0,thousand barrels,\n2026-12-30,2026-12-25,Midwest,WGTSTP21,4-Week,49092.0,thousand barrels,\n2026-12-30,2026-12-25,Other,WGTSTP31,Weekly,99999,thousand barrels,\n2026-12-30,2026-12-26,Midwest,WGTSTP21,Weekly,123,thousand barrels per day,\n2026-12-30,2026-12-24,Midwest,WGTSTP21,Weekly,1,thousand barrels,-\n"
+        self.assertEqual(parse_wpsr_csv(csv,"WGTSTP21",date(2026,12,31)),{"2026-12-25":48831})
+        with self.assertRaises(SourceError):parse_wpsr_csv(csv,"WGTSTP51",date(2026,12,31))
+
+    async def test_weekly_report_fallback_after_api_denial_without_key(self):
+        csv="Release_Date,Date,Description,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2026-12-30,2026-12-25,Midwest,WGTSTP21,Weekly,48831.0,thousand barrels,\n"
+        with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value=csv)) as fetch:
+            data,label,warning=await eia_resilient(None,"WGTSTP21",asyncio.to_thread,weekly=True,today=date(2026,12,31),eia_key="test-key")
+            self.assertEqual(fetch.await_args.args[1],EIA_WPSR_URL)
+            self.assertNotIn("test-key",str(fetch.await_args))
+        self.assertEqual(data,{"2026-12-25":48831})
+        self.assertEqual(label,"EIA weekly petroleum report")
+        self.assertIn("403",warning)
 
 if __name__=="__main__":unittest.main()

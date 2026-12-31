@@ -3,7 +3,7 @@ from homeassistant.const import Platform
 from .const import DOMAIN
 from .coordinator import GasCoordinator
 
-PLATFORMS=[Platform.SENSOR,Platform.BINARY_SENSOR]
+PLATFORMS=[Platform.SENSOR,Platform.BINARY_SENSOR,Platform.BUTTON]
 
 async def async_setup_entry(hass,entry):
     coordinator=GasCoordinator(hass,entry)

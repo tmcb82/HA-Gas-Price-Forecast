@@ -123,6 +123,8 @@ class SourceStatusSensor(GasEntity,SensorEntity):
                 "retail_warning":self.data.get("aaa_error"),
                 "market_provider":self.coordinator.config["provider"],
                 "fred_api_key_configured":bool((self.coordinator.config.get("fred_api_key") or "").strip()),
+                "eia_request_format":self.coordinator.config["eia_route"],
+                "eia_connection_test":self.coordinator.eia_test,
                 "eia_api_key_configured":bool((self.coordinator.config.get("eia_api_key") or "").strip()),
                 "market_sources":self.data.get("market_sources",{}),
                 "market_states":self.data.get("market_states",{}),

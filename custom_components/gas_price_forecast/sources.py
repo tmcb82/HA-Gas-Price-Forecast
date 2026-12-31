@@ -14,6 +14,8 @@ from .const import STATEWIDE, PADD
 AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
+EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
+EIA_USER_AGENT = "GasPriceForecast/1.0.5 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -260,8 +262,9 @@ def eia_http_detail(body, content_type):
 
 async def fetch(session, url, params=None, json=False, accept=None, timeout=20):
     host = urlsplit(url).hostname
+    user_agent = EIA_USER_AGENT if host in ("api.eia.gov", "www.eia.gov", "ir.eia.gov") else "HomeAssistant-GasPriceForecast/1.0"
     try:
-        async with session.get(url, params=params, timeout=timeout, headers={"User-Agent": "HomeAssistant-GasPriceForecast/1.0", "Accept": accept or ("application/json" if json else "text/html, */*;q=0.8")}) as response:
+        async with session.get(url, params=params, timeout=timeout, headers={"User-Agent": user_agent, "Accept": accept or ("application/json" if json else "text/html, */*;q=0.8")}) as response:
             if response.status != 200:
                 message=f"{host}: HTTP {response.status}"
                 if host=="api.eia.gov":
@@ -314,14 +317,80 @@ def parse_eia_api(payload, series, today=None):
         raise SourceError("EIA API returned no usable observations")
     return data
 
-async def eia_api(session, series, executor, key, weekly=False, today=None):
-    today=today or date.today()
-    frequency="W" if weekly else "D"
-    url=EIA_API_URL+f"PET.{series}.{frequency}"
-    # The seriesid endpoint defaults to newest-first. Keep query parameters
-    # minimal, like the successful browser request, then trim locally.
-    payload=await fetch(session,url,{"api_key":key,"length":70 if weekly else 350},json=True,timeout=25)
+def eia_request(series, weekly=False, route="legacy", length=None):
+    """Both documented v2 query formats use the same underlying series."""
+    length = length if length is not None else (70 if weekly else 350)
+    if route == "native":
+        resource = "stoc/wstk" if weekly else "pri/spt"
+        return f"https://api.eia.gov/v2/petroleum/{resource}/data/", {
+            "frequency":"weekly" if weekly else "daily",
+            "data[0]":"value", "facets[series][]":series,
+            "sort[0][column]":"period", "sort[0][direction]":"desc",
+            "length":length,
+        }
+    return EIA_API_URL+f"PET.{series}.{'W' if weekly else 'D'}", {"length":length}
+
+async def eia_api(session, series, executor, key, weekly=False, today=None, route="legacy", length=None):
+    today = today or date.today()
+    url, params = eia_request(series, weekly, route, length)
+    payload = await fetch(session,url,{"api_key":key,**params},json=True,timeout=25)
     return await executor(parse_eia_api,payload,series,today)
+
+async def probe_eia_api(session, executor, key, route, today=None):
+    """One real WTI observation from the HA host; never expose credentials."""
+    if not key:
+        return {"status":"no_api_key", "route":route}
+    try:
+        values = await eia_api(session,"RWTC",executor,key,today=today,route=route,length=1)
+        day = max(values)
+        return {"status":"connected", "route":route, "observation_date":day, "value":values[day]}
+    except Exception as exc:
+        return {"status":"failed", "route":route, "error":error_message(exc)}
+
+def parse_wpsr_csv(text, series, today=None):
+    today = today or date.today()
+    cutoff = (today-timedelta(days=450)).isoformat()
+    rows = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    required = {"Date","Sourcekey","Frequency","Value","Units","Suppression_Flag"}
+    if not rows.fieldnames or not required.issubset(rows.fieldnames):
+        raise SourceError("EIA weekly report CSV header missing")
+    data = {}
+    for row in rows:
+        if (row.get("Sourcekey") != series or row.get("Frequency") != "Weekly"
+                or row.get("Units") != "thousand barrels" or (row.get("Suppression_Flag") or "").strip()):
+            continue
+        try:
+            day = date.fromisoformat(row["Date"]).isoformat()
+        except (ValueError, TypeError):
+            continue
+        value = number(row.get("Value"))
+        if value is not None and value > 0 and cutoff <= day <= today.isoformat():
+            data[day] = value
+    if not data:
+        raise SourceError("EIA weekly report has no usable regional stock observations")
+    return data
+
+class EiaRequestGate:
+    """Serialize API calls and stop further API requests for this poll after a denial."""
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.denial = None
+        self.last_request = None
+
+    async def call(self, session, series, executor, key, weekly, today, route):
+        async with self.lock:
+            if self.denial:
+                raise SourceError(self.denial+"; further EIA API requests deferred")
+            loop = asyncio.get_running_loop()
+            if self.last_request is not None:
+                await asyncio.sleep(max(0,1.0-(loop.time()-self.last_request)))
+            self.last_request = loop.time()
+            try:
+                return await eia_api(session,series,executor,key,weekly,today,route=route)
+            except SourceError as exc:
+                if str(exc).startswith(("api.eia.gov: HTTP 403", "api.eia.gov: HTTP 429")):
+                    self.denial = str(exc)
+                raise
 
 def parse_te_history(rows):
     result = {}
@@ -380,14 +449,13 @@ def fresh(series, horizon=10, today=None):
     today = today or date.today()
     return bool(series) and (today-timedelta(days=horizon)).isoformat() <= max(series) <= today.isoformat()
 
-async def eia_resilient(session, series, executor, weekly=False, today=None, eia_key="", fred_key="", prefer_fred=False):
+async def eia_resilient(session, series, executor, weekly=False, today=None, eia_key="", fred_key="", prefer_fred=False, api_route="legacy", gate=None):
     # FRED republishes the same EIA spot series; no API subscription needed.
     # Return a stale observation only if all alternatives are stale or fail.
     today = today or date.today()
     errors = []
     candidates = []
     primary_name = "EIA API" if eia_key else "EIA"
-    primary_forbidden = False
     async def try_fred():
         try:
             data = await fred_api(session, series, executor, fred_key, today)
@@ -404,7 +472,7 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
             return result
     try:
         if eia_key:
-            primary = await eia_api(session,series,executor,eia_key,weekly,today)
+            primary = await gate.call(session,series,executor,eia_key,weekly,today,api_route) if gate else await eia_api(session,series,executor,eia_key,weekly,today,route=api_route)
         else:
             primary = await eia(session, series, executor, weekly)
         if fresh(primary, 21 if weekly else 10, today):
@@ -414,20 +482,15 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
     except Exception as exc:
         message=error_message(exc)
         errors.append(message)
-        primary_forbidden = any(f"{host}: HTTP 403" in message for host in ("www.eia.gov","api.eia.gov"))
     if not weekly and fred_key and not prefer_fred:
         result = await try_fred()
         if result:
             return result
-    # Do not repeat a forbidden website request for weekly inventory.
-    if weekly and primary_forbidden:
-        return {},None,"; ".join(errors)+("; no independent inventory fallback" if eia_key else "; official EIA API key recommended")
     try:
         if weekly:
-            region = series[-2]
-            html = await fetch(session, f"https://www.eia.gov/dnav/pet/pet_stoc_wstk_dcu_r{region}0_w.htm")
-            fallback = await executor(parse_eia_stock_summary, html)
-            label = "EIA regional weekly summary"
+            report = await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=25)
+            fallback = await executor(parse_wpsr_csv,report,series,today)
+            label = "EIA weekly petroleum report"
         else:
             symbol = FRED_SERIES[series]
             html = await fetch(session, FRED_URL, {"id":symbol,"cosd":(today-timedelta(days=450)).isoformat(),"coed":today.isoformat()}, accept="text/csv, */*;q=0.8",timeout=40)
@@ -449,7 +512,7 @@ async def markets(session, config, executor, today=None):
     tasks = {}
     api_key=(config.get("eia_api_key") or "").strip()
     # The key is optional and only ever sent to the official EIA API domain.
-    kwargs={"today":today, **({"eia_key":api_key} if api_key else {})}
+    kwargs={"today":today, **({"eia_key":api_key,"api_route":config.get("eia_route","native"),"gate":EiaRequestGate()} if api_key else {})}
     fred_key=(config.get("fred_api_key") or "").strip()
     spot_kwargs={**kwargs, **({"fred_key":fred_key,"prefer_fred":config["provider"]=="fred"} if fred_key else {})}
     if config["provider"] == "trading_economics":

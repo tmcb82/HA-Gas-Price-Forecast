@@ -16,6 +16,7 @@ def settings_schema(values):
         vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free; optional API key)","fred":"FRED (free API key)","trading_economics":"Trading Economics (API subscription)"}),
         vol.Optional("api_key",default=values.get("api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         vol.Optional("eia_api_key",default=values.get("eia_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        vol.Required("eia_route",default=values.get("eia_route","native")):select({"native":"EIA v2 data API (recommended)","legacy":"EIA v2 series ID adapter (legacy format)"}),
         vol.Optional("fred_api_key",default=values.get("fred_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         vol.Required("wholesale",default=values["wholesale"]):bool,
         vol.Required("regional",default=values["regional"]):bool,

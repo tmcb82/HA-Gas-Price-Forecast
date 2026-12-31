@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.4 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v1.0.5 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -68,7 +68,7 @@ The primary price sensors include AAA publication date, yesterday/week/month/yea
 - Once sufficient matched observations exist, the model uses a chronological holdout with target-date purging and compares its mean absolute error against a no-change baseline. If the fitted model is worse, the forecast uses the persistence baseline. Confidence is the fraction of holdout residual-based outcomes matching the forecast direction; not a guaranteed calibrated probability. Estimated ranges are empirical 10th–90th residual quantiles, not guaranteed coverage.
 - Forecasts are experimental. Abrupt changes, refinery outages, taxes, holiday travel, market shocks, and local competition can defeat predictions. Do not interpret estimated change timing as a guaranteed date. Longer local history (several months or more) improves the ability to evaluate local cycles but does not guarantee improved accuracy.
 - Alerts may be provisional; the binary sensor attributes distinguish provisional status. For automations that need validated predictions, check the `provisional` attribute before sending a notification.
-- If AAA temporarily fails, the last known observation is retained, with a warning and date; data becomes unavailable when older than one day. If oil data is missing or more than 10 calendar days old, forecasts continue as explicitly provisional: partial_market when wholesale is fresh, otherwise local_only. No missing market price is fabricated. Actual market sensors remain unavailable when their own data is missing or stale. Optional market series are fetched independently. In case of failures, missing sources are retried hourly. EIA oil and wholesale have a FRED fallback for the same EIA series; regional inventory has a shorter EIA weekly-summary fallback.
+- If AAA temporarily fails, the last known observation is retained, with a warning and date; data becomes unavailable when older than one day. If oil data is missing or more than 10 calendar days old, forecasts continue as explicitly provisional: partial_market when wholesale is fresh, otherwise local_only. No missing market price is fabricated. Actual market sensors remain unavailable when their own data is missing or stale. Optional market series are fetched independently. In case of failures, missing sources are retried hourly. EIA oil and wholesale have a FRED fallback for the same EIA series; regional inventory can use the EIA weekly petroleum report.
 - The EIA source is official historical WTI spot data and New York Harbor regular conventional gasoline spot data, not today's futures settlement or a regional retail quote. Trading Economics uses its commodity benchmark history, which can be CFD-derived and may differ from spot/futures data.
 - This integration is not affiliated with AAA, OPIS, Trading Economics or EIA. Verify source permissions and subscription terms before automated use, distribution or public release; the public availability of a webpage is not itself an authorization to collect or redistribute its data. No source access controls are bypassed.
 
@@ -104,6 +104,14 @@ If the market status shows EIA HTTP 403, the market data website is refusing the
 The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
+## v1.0.5: EIA connection recovery and UI diagnostics
+
+The EIA provider defaults to the official v2 petroleum data route rather than the legacy series-ID adapter. Both are selectable under **EIA API request format**. The registered key stays in its password field. Requests identify the project and its public issue tracker, use HTTPS, and serialize EIA API calls; after a 403 or 429, remaining EIA API requests are deferred for the current refresh. No browser impersonation, IP overrides, or external proxies are used.
+
+After updating through HACS and restarting Home Assistant, open Gas Price Forecast → Configure. Keep your registered EIA key, choose **EIA v2 data API (recommended)**, and save. You can leave FRED selected as a primary spot source; EIA inventory remains independent. Go to the integration's device page and press **Test EIA connection**. The **Data source status** entity's `eia_connection_test` attribute shows the result of a one-observation WTI query from HA itself, without exposing the key. If the API still denies access, check EIA's published access policy or contact EIA support.
+
+Regional inventories also have a new fallback: EIA's official Weekly Petroleum Status Report, Table 2 CSV at https://ir.eia.gov/wpsr/psw02.2.csv. This publicly published feed needs no API key and is independently fetched when the region's primary historical API/web data fails. Exact series ID, weekly frequency, units and date are validated; four-week averages are never treated as weekly observations. The fallback may contain only the latest week, with historical values accumulated by HA over time. The source is shown as **EIA weekly petroleum report**. It is not a substitute for authentic spot-price observations.
 
 ## v1.0.4: Official FRED API provider
 
