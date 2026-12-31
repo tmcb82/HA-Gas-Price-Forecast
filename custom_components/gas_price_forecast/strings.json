@@ -1,0 +1,84 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Select your state",
+        "description": "Select a state to discover its AAA metro areas.",
+        "data": {
+          "state": "State"
+        }
+      },
+      "metro": {
+        "title": "Select your area",
+        "description": "Choose an AAA metropolitan area or the statewide average.",
+        "data": {
+          "metro": "Metro area"
+        }
+      },
+      "settings": {
+        "title": "Fuel and forecast settings",
+        "description": "Choose fuel grades and the market source.",
+        "data": {
+          "fuels": "Fuel types",
+          "forecast": "Enable forecasts",
+          "provider": "Market data provider",
+          "api_key": "Trading Economics API key (only if selected)",
+          "wholesale": "Include wholesale gasoline prices",
+          "regional": "Include regional gasoline stocks (EIA)",
+          "threshold": "Minimum significant price change",
+          "refresh_hours": "Refresh interval"
+        },
+        "data_description": {
+          "fuels": "Select one or more fuel grades.",
+          "provider": "EIA public historical tables require no key; Trading Economics requires a plan with historical market data.",
+          "api_key": "Leave blank for EIA.",
+          "forecast": "Disable to collect only AAA retail prices.",
+          "threshold": "Minimum absolute projected change, in dollars per gallon.",
+          "regional": "Uses EIA regional PADD gasoline inventories.",
+          "refresh_hours": "AAA publishes daily; market data can change on business days."
+        }
+      }
+    },
+    "error": {
+      "aaa_connection": "Unable to retrieve AAA price tables. Please try again.",
+      "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
+      "api_key_required": "A Trading Economics API key is required.",
+      "select_fuel": "Select at least one fuel type."
+    },
+    "abort": {
+      "already_configured": "This location is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Gas Price Forecast settings",
+        "data": {
+          "fuels": "Fuel types",
+          "forecast": "Enable forecasts",
+          "provider": "Market data provider",
+          "api_key": "Trading Economics API key (only if selected)",
+          "wholesale": "Include wholesale gasoline prices",
+          "regional": "Include regional gasoline stocks (EIA)",
+          "threshold": "Minimum significant price change",
+          "refresh_hours": "Refresh interval"
+        },
+        "data_description": {
+          "fuels": "Select one or more fuel grades.",
+          "provider": "EIA public historical tables require no key; Trading Economics requires a plan with historical market data.",
+          "api_key": "Leave blank for EIA.",
+          "forecast": "Disable to collect only AAA retail prices.",
+          "threshold": "Minimum absolute projected change, in dollars per gallon.",
+          "regional": "Uses EIA regional PADD gasoline inventories.",
+          "refresh_hours": "AAA publishes daily; market data can change on business days."
+        }
+      }
+    },
+    "error": {
+      "aaa_connection": "Unable to retrieve AAA price tables. Please try again.",
+      "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
+      "api_key_required": "A Trading Economics API key is required.",
+      "select_fuel": "Select at least one fuel type."
+    }
+  }
+}

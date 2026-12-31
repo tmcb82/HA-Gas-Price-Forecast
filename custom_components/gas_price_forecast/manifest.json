@@ -1,0 +1,15 @@
+{
+  "domain": "gas_price_forecast",
+  "name": "Gas Price Forecast",
+  "version": "1.0.0",
+  "config_flow": true,
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "dependencies": [],
+  "requirements": [],
+  "codeowners": [
+    "@tmcb82"
+  ],
+  "documentation": "https://github.com/tmcb82/gas-price-forecast",
+  "issue_tracker": "https://github.com/tmcb82/gas-price-forecast/issues"
+}

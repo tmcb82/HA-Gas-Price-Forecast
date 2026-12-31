@@ -1,0 +1,16 @@
+DOMAIN = "gas_price_forecast"
+STATEWIDE = "Statewide average"
+FUELS = {"regular": "Regular", "midgrade": "Midgrade", "premium": "Premium", "diesel": "Diesel"}
+STATES = dict(zip(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split(),
+    "Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|District of Columbia|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming".split("|")
+))
+PADD = {state: region for region, states in {
+    1: "CT ME MA NH RI VT DE DC MD NJ NY PA FL GA NC SC VA WV",
+    2: "IL IN IA KS KY MI MN MO NE ND OH OK SD TN WI",
+    3: "AL AR LA MS NM TX",
+    4: "CO ID MT UT WY",
+    5: "AK AZ CA HI NV OR WA",
+}.items() for state in states.split()}
+HORIZONS = (1, 3, 7, 14)
+DEFAULTS = {"fuels": ["regular"], "forecast": True, "provider": "eia", "api_key": "", "wholesale": True, "regional": True, "threshold": 0.05, "refresh_hours": 6}

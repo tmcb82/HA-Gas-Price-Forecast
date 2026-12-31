@@ -1,0 +1,107 @@
+from datetime import date
+from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
+from .const import DOMAIN,FUELS,HORIZONS,PADD
+from .entity import GasEntity
+
+async def async_setup_entry(hass,entry,async_add_entities):
+    c=hass.data[DOMAIN][entry.entry_id]
+    entities=[]
+    for fuel in c.config["fuels"]:
+        entities.append(PriceSensor(c,fuel))
+        if c.config["forecast"]:
+            for kind in ("trend","change","change_date","confidence","forecast"):
+                entities.append(ForecastSensor(c,fuel,kind))
+            for h in HORIZONS:
+                entities.append(ForecastSensor(c,fuel,"price",h))
+    if c.config["forecast"]:
+        entities.append(MarketSensor(c,"oil","Crude oil price","USD/bbl"))
+        if c.config["wholesale"]:
+            entities.append(MarketSensor(c,"wholesale","Wholesale gasoline price","USD/gal"))
+        if c.config["regional"]:
+            entities.append(MarketSensor(c,"supply","Regional gasoline stocks","kbbl"))
+    async_add_entities(entities)
+
+class PriceSensor(GasEntity,SensorEntity):
+    _attr_native_unit_of_measurement="USD/gal"
+    _attr_state_class=SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision=3
+    def __init__(self,c,fuel):
+        super().__init__(c,f"{fuel}_price",f"{FUELS[fuel]} gas price" if fuel!="diesel" else "Diesel price","mdi:gas-station")
+        self.fuel=fuel
+    @property
+    def available(self):
+        return super().available and not self.data.get("local_stale") and self.native_value is not None
+    @property
+    def native_value(self):
+        return self.data.get("prices",{}).get(self.fuel,{}).get("current")
+    @property
+    def extra_state_attributes(self):
+        values=self.data.get("prices",{}).get(self.fuel,{})
+        attrs={**values,"source":"AAA","price_date":self.data.get("day"),"last_checked":self.data.get("updated_at"),"source_warning":self.data.get("aaa_error"),"history_observations":self.data.get("history_days",{}).get(self.fuel,0)}
+        if self.native_value is not None:
+            for k in ("yesterday","week_ago","month_ago","year_ago"):
+                if k in values:
+                    attrs[k+"_change"]=round(self.native_value-values[k],4)
+        return attrs
+
+class ForecastSensor(GasEntity,SensorEntity):
+    def __init__(self,c,fuel,kind,horizon=7):
+        suffix={"trend":"price trend","change":"predicted price change","change_date":"next significant change date","confidence":"forecast confidence","forecast":"price forecast","price":f"{horizon}-day price forecast"}[kind]
+        super().__init__(c,f"{fuel}_{kind}_{horizon}",f"{FUELS[fuel]} {suffix}","mdi:chart-line")
+        self.fuel=fuel; self.kind=kind; self.horizon=horizon
+        if kind in ("price","change","forecast"):
+            self._attr_native_unit_of_measurement="USD/gal"
+            self._attr_suggested_display_precision=3
+        if kind=="confidence":
+            self._attr_native_unit_of_measurement="%"
+        if kind=="change_date":
+            self._attr_device_class=SensorDeviceClass.DATE
+        if kind=="trend":
+            self._attr_device_class=SensorDeviceClass.ENUM
+            self._attr_options=["rising","falling","stable"]
+    @property
+    def predictions(self):
+        return self.data.get("forecasts",{}).get(self.fuel,{})
+    @property
+    def available(self):
+        return super().available and bool(self.predictions)
+    @property
+    def native_value(self):
+        p=self.predictions.get(str(self.horizon),{})
+        if self.kind=="change_date":
+            target=next((self.predictions[str(h)]["date"] for h in HORIZONS if self.predictions.get(str(h),{}).get("trend") in ("rising","falling")),None)
+            return date.fromisoformat(target) if target else None
+        return p.get({"forecast":"price","price":"price","change":"change","trend":"trend","confidence":"confidence"}[self.kind])
+    @property
+    def extra_state_attributes(self):
+        p=self.predictions.get(str(self.horizon),{})
+        attrs={**p,"source_date":self.data.get("day"),"market_provider":self.coordinator.config["provider"],"market_warning":self.data.get("market_error"),"threshold":self.coordinator.config["threshold"]}
+        if self.kind in ("forecast","change_date"):
+            attrs["forecasts"]=self.predictions
+            attrs["timing_note"]="First modeled horizon crossing the selected threshold; not an exact event date."
+        return attrs
+
+class MarketSensor(GasEntity,SensorEntity):
+    _attr_state_class=SensorStateClass.MEASUREMENT
+    def __init__(self,c,kind,name,unit):
+        super().__init__(c,kind,name,"mdi:oil" if kind=="oil" else "mdi:chart-line")
+        self.kind=kind
+        self._attr_native_unit_of_measurement=unit
+        self._attr_suggested_display_precision=2
+    @property
+    def observation(self):
+        return self.data.get("latest",{}).get(self.kind,{})
+    @property
+    def native_value(self):
+        return self.observation.get("value")
+    @property
+    def available(self):
+        if not super().available or self.native_value is None:
+            return False
+        if self.kind=="oil":
+            return not self.data.get("market_stale")
+        age=(date.today()-date.fromisoformat(self.observation["date"])).days
+        return age<=(21 if self.kind=="supply" else 10)
+    @property
+    def extra_state_attributes(self):
+        return {"observation_date":self.observation.get("date"),"source":"EIA" if self.kind=="supply" else self.coordinator.config["provider"],"region":f"PADD {PADD[self.coordinator.config['state']]}" if self.kind=="supply" else None,"source_warning":self.data.get("market_error")}

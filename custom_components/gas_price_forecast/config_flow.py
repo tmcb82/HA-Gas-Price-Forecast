@@ -1,0 +1,82 @@
+"""Native configuration and options."""
+import voluptuous as vol
+from homeassistant import config_entries
+from homeassistant.helpers import selector
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from .const import DOMAIN, DEFAULTS, FUELS, STATES
+from .sources import aaa, markets, SourceError
+
+def select(options, multiple=False):
+    return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],multiple=multiple,mode=selector.SelectSelectorMode.DROPDOWN))
+
+def settings_schema(values):
+    return vol.Schema({
+        vol.Required("fuels",default=values["fuels"]):select(FUELS,True),
+        vol.Required("forecast",default=values["forecast"]):bool,
+        vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free, no key)","trading_economics":"Trading Economics (API subscription)"}),
+        vol.Optional("api_key",default=values.get("api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        vol.Required("wholesale",default=values["wholesale"]):bool,
+        vol.Required("regional",default=values["regional"]):bool,
+        vol.Required("threshold",default=values["threshold"]):selector.NumberSelector(selector.NumberSelectorConfig(min=.01,max=.5,step=.01,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="USD/gal")),
+        vol.Required("refresh_hours",default=values["refresh_hours"]):selector.NumberSelector(selector.NumberSelectorConfig(min=3,max=24,step=1,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="h")),
+    })
+
+async def validate_settings(hass, state, data):
+    if not data["fuels"]:
+        return {"fuels":"select_fuel"}
+    if data["forecast"] and data["provider"]=="trading_economics" and not data.get("api_key","").strip():
+        return {"api_key":"api_key_required"}
+    if data["forecast"] and data["provider"]=="trading_economics":
+        try:
+            await markets(async_get_clientsession(hass), {**data,"state":state,"regional":False,"wholesale":False}, hass.async_add_executor_job)
+        except SourceError:
+            return {"base":"market_connection"}
+    return {}
+
+class GasPriceForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    VERSION=1
+    def __init__(self):
+        self.state=None
+        self.metro=None
+        self.areas={}
+
+    async def async_step_user(self,user_input=None):
+        errors={}
+        if user_input:
+            self.state=user_input["state"]
+            try:
+                _,self.areas=await aaa(async_get_clientsession(self.hass),self.state,self.hass.async_add_executor_job)
+                return await self.async_step_metro()
+            except SourceError:
+                errors["base"]="aaa_connection"
+        return self.async_show_form(step_id="user",data_schema=vol.Schema({vol.Required("state",default=self.state or "OH"):select(STATES)}),errors=errors)
+
+    async def async_step_metro(self,user_input=None):
+        if user_input:
+            self.metro=user_input["metro"]
+            await self.async_set_unique_id(f"{self.state}:{self.metro.casefold()}")
+            self._abort_if_unique_id_configured()
+            return await self.async_step_settings()
+        return self.async_show_form(step_id="metro",data_schema=vol.Schema({vol.Required("metro"):select({a:a for a in self.areas})}))
+
+    async def async_step_settings(self,user_input=None):
+        errors={}
+        if user_input is not None:
+            errors=await validate_settings(self.hass,self.state,user_input)
+            if not errors:
+                return self.async_create_entry(title=f"{self.metro}, {STATES[self.state]}",data={"state":self.state,"metro":self.metro,**user_input})
+        return self.async_show_form(step_id="settings",data_schema=settings_schema({**DEFAULTS,**(user_input or {})}),errors=errors)
+
+    @staticmethod
+    def async_get_options_flow(config_entry):
+        return GasOptionsFlow()
+
+class GasOptionsFlow(config_entries.OptionsFlow):
+    async def async_step_init(self,user_input=None):
+        errors={}
+        if user_input is not None:
+            errors=await validate_settings(self.hass,self.config_entry.data["state"],user_input)
+            if not errors:
+                return self.async_create_entry(title="",data=user_input)
+        values={**DEFAULTS,**self.config_entry.data,**self.config_entry.options,**(user_input or {})}
+        return self.async_show_form(step_id="init",data_schema=settings_schema(values),errors=errors)
