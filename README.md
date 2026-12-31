@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v2.0.0 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v2.0.1 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -86,7 +86,7 @@ The primary price sensors include AAA publication date, yesterday/week/month/yea
 
 If updating an existing installation, overwrite the integration directory and restart Home Assistant without removing the config entry. Entity unique IDs and the historical storage key are unchanged. Do not delete the integration entry or its storage file, as removing the entry deletes the saved local history.
 
-If a source is still unavailable, open the **Data Source Status** entity's attributes under Developer Tools → States; they list individual source errors and observations. Also check Settings → System → Logs for Gas Price Forecast source status. Existing credentials are preserved. Forecast confidence shows Collecting data until enough observations have accumulated, and next-change date is unknown if no threshold-crossing forecast is present.
+If a source is still unavailable, open the **Data Source Status** entity's attributes under Developer Tools → States; they list individual source errors and observations. Also check Settings → System → Logs for Gas Price Forecast source status. Existing credentials are preserved. Forecast confidence shows Collecting data until enough observations have accumulated, and the next significant change date shows Collecting data when no significant change date is predicted due to insufficient history, or Unknown otherwise.
 
 FRED fallback series (EIA data, retrieved via Federal Reserve Bank of St. Louis):
 - https://fred.stlouisfed.org/series/DCOILWTICO
@@ -105,6 +105,10 @@ If the market status shows EIA HTTP 403, the market data website is refusing the
 The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
+## v2.0.1: Next significant change date
+
+The existing date sensor shows **Collecting data** when insufficient history prevents a significant change forecast, **Unknown** when no significant date can be determined for other reasons, and a native date when a significant change is predicted. No new sensors or entity IDs are introduced.
 
 ## v2.0.0: Adaptive multi-model forecasts
 

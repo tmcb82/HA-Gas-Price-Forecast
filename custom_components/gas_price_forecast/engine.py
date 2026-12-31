@@ -67,6 +67,20 @@ def confidence_presentation(prediction):
         return "Collecting data", None
     return None, None
 
+def next_change_presentation(predictions):
+    """Preserve an actual forecast date; distinguish insufficient history from unknown."""
+    for horizon in HORIZONS:
+        prediction = predictions.get(str(horizon), {})
+        if prediction.get("trend") in ("rising", "falling"):
+            try:
+                return date.fromisoformat(prediction.get("date"))
+            except (TypeError, ValueError):
+                return None
+    if any(predictions.get(str(h), {}).get("confidence_reason") == "insufficient_history" for h in HORIZONS):
+        return "Collecting data"
+    return None
+
+
 def refueling_recommendation(predictions, now):
     """Use the first future threshold crossing, not an invented event date."""
     future=[(h,predictions[str(h)]) for h in HORIZONS if str(h) in predictions and predictions[str(h)].get("date","")>=now]

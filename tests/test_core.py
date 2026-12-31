@@ -18,7 +18,7 @@ from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekl
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
-from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -354,6 +354,25 @@ class ConfidencePresentationTests(unittest.TestCase):
         self.assertEqual(p["confidence_reason"],"insufficient_history")
         self.assertEqual(confidence_presentation(p),("Collecting data",None))
 
+class NextChangePresentationTests(unittest.TestCase):
+    def test_collecting_data_when_no_significant_change_and_insufficient_history(self):
+        predictions=forecast({"2026-12-31":3.0},{},"2026-12-31","eia",.05)
+        self.assertTrue(predictions)
+        self.assertEqual(next_change_presentation(predictions),"Collecting data")
+
+    def test_other_unknown_reasons(self):
+        self.assertIsNone(next_change_presentation({}))
+        for reason in (None,"market_data_unavailable","unvalidated"):
+            self.assertIsNone(next_change_presentation({"7":{"trend":"stable","confidence_reason":reason}}))
+        self.assertIsNone(next_change_presentation({"1":{"trend":"rising","date":"invalid","confidence_reason":"insufficient_history"}}))
+
+    def test_earliest_valid_prediction_overrides_collecting_data(self):
+        predictions={"1":{"trend":"stable","confidence_reason":"insufficient_history"},
+                     "3":{"trend":"falling","date":"2027-01-03","confidence_reason":"insufficient_history"},
+                     "7":{"trend":"rising","date":"2027-01-07"}}
+        self.assertEqual(next_change_presentation(predictions),date(2027,1,3))
+
+
 class AdvancedForecastTests(unittest.TestCase):
     def test_cycle_is_origin_limited_and_uses_contiguous_cycles(self):
         from gas_price_forecast.learning import cycle_profile, cycle_probability, cycle_delta
@@ -495,6 +514,17 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("entry_regular_confidence_7",{e._attr_unique_id for e in entities})
                 self.assertIn("entry_regular_expected_change",{e._attr_unique_id for e in entities})
                 self.assertEqual(len({e._attr_unique_id for e in entities}),len(entities))
+                change_date=next(e for e in entities if e._attr_unique_id=="entry_regular_change_date_7")
+                self.assertEqual(change_date._attr_name,"Next significant change date")
+                self.assertTrue(change_date.available)
+                self.assertIsNone(change_date.native_value)
+                self.assertEqual(change_date.device_class,"date")
+                c.data["forecasts"]={"regular":{"7":{"trend":"stable","confidence_reason":"insufficient_history"}}}
+                self.assertEqual(change_date.native_value,"Collecting data")
+                self.assertIsNone(change_date.device_class)
+                c.data["forecasts"]["regular"]["7"]={"trend":"rising","date":"2027-01-07"}
+                self.assertEqual(change_date.native_value,date(2027,1,7))
+                self.assertEqual(change_date.device_class,"date")
                 c.config={**DEFAULTS,"forecast":False}
                 entities=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)

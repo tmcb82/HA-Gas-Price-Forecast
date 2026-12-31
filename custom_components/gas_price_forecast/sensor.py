@@ -1,8 +1,7 @@
-from datetime import date
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from .const import DOMAIN,HORIZONS,PADD,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from .entity import GasEntity
-from .engine import expected_change,confidence_presentation
+from .engine import expected_change,confidence_presentation,next_change_presentation
 
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
@@ -13,7 +12,12 @@ async def async_setup_entry(hass,entry,async_add_entities):
             if fuel == "regular":
                 entities.append(ExpectedChangeSensor(c))
             for kind in ("trend","change","change_date","confidence","forecast"):
-                entities.append(ConfidenceSensor(c,fuel) if kind=="confidence" else ForecastSensor(c,fuel,kind))
+                if kind=="confidence":
+                    entities.append(ConfidenceSensor(c,fuel))
+                elif kind=="change_date":
+                    entities.append(NextChangeDateSensor(c,fuel))
+                else:
+                    entities.append(ForecastSensor(c,fuel,kind))
             for h in HORIZONS:
                 entities.append(ForecastSensor(c,fuel,"price",h))
     if c.config["forecast"]:
@@ -57,8 +61,6 @@ class ForecastSensor(GasEntity,SensorEntity):
         if kind in ("price","change","forecast"):
             self._attr_native_unit_of_measurement="USD/gal"
             self._attr_suggested_display_precision=3
-        if kind=="change_date":
-            self._attr_device_class=SensorDeviceClass.DATE
         if kind=="trend":
             self._attr_device_class=SensorDeviceClass.ENUM
             self._attr_options=list(TREND_STATES)
@@ -68,13 +70,12 @@ class ForecastSensor(GasEntity,SensorEntity):
         return self.data.get("forecasts",{}).get(self.fuel,{})
     @property
     def available(self):
-        return super().available and (self.kind=="confidence" or bool(self.predictions))
+        return super().available and (self.kind in ("confidence","change_date") or bool(self.predictions))
     @property
     def native_value(self):
         p=self.predictions.get(str(self.horizon),{})
         if self.kind=="change_date":
-            target=next((self.predictions[str(h)]["date"] for h in HORIZONS if self.predictions.get(str(h),{}).get("trend") in ("rising","falling")),None)
-            return date.fromisoformat(target) if target else None
+            return next_change_presentation(self.predictions)
         return p.get({"forecast":"price","price":"price","change":"change","trend":"trend","confidence":"confidence"}[self.kind])
     @property
     def extra_state_attributes(self):
@@ -87,6 +88,18 @@ class ForecastSensor(GasEntity,SensorEntity):
             attrs["forecasts"]=self.predictions
             attrs["timing_note"]="First modeled horizon crossing the selected threshold; not an exact event date."
         return attrs
+
+class NextChangeDateSensor(ForecastSensor):
+    """A real date when predicted, or a data-collection status when needed."""
+
+    def __init__(self, coordinator, fuel):
+        super().__init__(coordinator, fuel, "change_date")
+
+    @property
+    def device_class(self):
+        # Home Assistant date sensors cannot expose arbitrary text as date values.
+        return None if isinstance(self.native_value, str) else SensorDeviceClass.DATE
+
 
 class ConfidenceSensor(ForecastSensor):
     """A validated percentage or an explicit data-collection status."""
