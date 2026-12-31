@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v2.0.1 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v2.0.2 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -106,6 +106,10 @@ The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the s
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
 
+## v2.0.2: Consistent missing forecast states
+
+All forecast and recommendation entities distinguish missing values caused by insufficient historical data (**Collecting data**) from other unknown values (**Unknown**). This includes **Days Until Expected Increase** and **Expected Price Increase** when no increase can yet be identified and history remains insufficient. Existing numeric, date, and directional forecasts are preserved, even when provisional. Numeric sensors omit the unit and numeric precision while displaying text and restore them with valid numbers. Current AAA and market price sensors retain their original source availability rules; a missing or failed source is not historical data collection. No new entities are introduced.
+
 ## v2.0.1: Next significant change date
 
 The existing date sensor shows **Collecting data** when insufficient history prevents a significant change forecast, **Unknown** when no significant date can be determined for other reasons, and a native date when a significant change is predicted. No new sensors or entity IDs are introduced.
@@ -115,8 +119,8 @@ The existing date sensor shows **Collecting data** when insufficient history pre
 This release preserves the existing config entry, stored local AAA price observations, entity unique IDs, and HACS setup. It adds exactly three sensors when forecasts are enabled, using regular grade if selected or the first configured grade otherwise:
 
 - **Recommended Action** — Fill Up Now, Wait, Monitor Prices, No Change Expected, or Collecting data. A fill/wait recommendation requires the first significant forecast change to be within three days, a validated model, and at least 55% empirical directional confidence. This is informational, not a guarantee. The decision reason is an attribute.
-- **Days Until Expected Increase** — days until the earliest future 1-, 3-, 7-, or 14-day forecast that crosses the configured increase threshold. The target date is approximate; if no increase is predicted, the state is unknown rather than zero.
-- **Expected Price Increase** — that same horizon's projected net increase in USD/gal, unknown if no increase is predicted. The attributes identify whether it is provisional.
+- **Days Until Expected Increase** — days until the earliest future 1-, 3-, 7-, or 14-day forecast that crosses the configured increase threshold. The target date is approximate; if no increase is predicted, the state is Collecting data when history is insufficient, or Unknown otherwise, rather than zero.
+- **Expected Price Increase** — that same horizon's projected net increase in USD/gal, Collecting data or Unknown if no increase is predicted, depending on history sufficiency. The attributes identify whether it is provisional.
 
 ### Cycle analysis and multi-model evaluation
 

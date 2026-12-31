@@ -1,7 +1,7 @@
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from .const import DOMAIN,HORIZONS,PADD,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from .entity import GasEntity
-from .engine import expected_change,confidence_presentation,next_change_presentation
+from .engine import expected_change,confidence_presentation,next_change_presentation,missing_value_presentation,COLLECTING_DATA
 
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
@@ -53,7 +53,19 @@ class PriceSensor(GasEntity,SensorEntity):
                     attrs[k+"_change"]=round(self.native_value-values[k],4)
         return attrs
 
-class ForecastSensor(GasEntity,SensorEntity):
+class HistoryAwareNumericMetadata:
+    """Do not declare a numeric unit or precision while presenting text."""
+
+    @property
+    def native_unit_of_measurement(self):
+        return None if self.native_value == COLLECTING_DATA else getattr(self, "_attr_native_unit_of_measurement", None)
+
+    @property
+    def suggested_display_precision(self):
+        return None if self.native_value == COLLECTING_DATA else getattr(self, "_attr_suggested_display_precision", None)
+
+
+class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
     def __init__(self,c,fuel,kind,horizon=7):
         suffix={"trend":"price trend","change":"predicted price change","change_date":"next significant change date","confidence":"forecast confidence","forecast":"price forecast","price":f"{horizon}-day price forecast"}[kind]
         super().__init__(c,f"{fuel}_{kind}_{horizon}",fuel_sensor_name(fuel,suffix),"mdi:chart-line")
@@ -76,7 +88,11 @@ class ForecastSensor(GasEntity,SensorEntity):
         p=self.predictions.get(str(self.horizon),{})
         if self.kind=="change_date":
             return next_change_presentation(self.predictions)
-        return p.get({"forecast":"price","price":"price","change":"change","trend":"trend","confidence":"confidence"}[self.kind])
+        value=p.get({"forecast":"price","price":"price","change":"change","trend":"trend","confidence":"confidence"}[self.kind])
+        presented=missing_value_presentation(value,p.get("confidence_reason"))
+        if self.kind=="trend" and presented==COLLECTING_DATA:
+            return "collecting_data"
+        return presented
     @property
     def extra_state_attributes(self):
         p=self.predictions.get(str(self.horizon),{})
@@ -121,7 +137,7 @@ class ConfidenceSensor(ForecastSensor):
 
 class ExpectedChangeSensor(GasEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["Increase", "Decrease", "No Change"]
+    _attr_options = ["Increase", "Decrease", "No Change", COLLECTING_DATA]
 
     def __init__(self, coordinator):
         super().__init__(coordinator, "regular_expected_change", "Expected Change", "mdi:trending-neutral")
@@ -152,7 +168,7 @@ class ExpectedChangeSensor(GasEntity, SensorEntity):
                 "threshold": self.coordinator.config["threshold"],
                 "provisional": prediction.get("method") == "provisional" if state else None}
 
-class RecommendationSensor(GasEntity,SensorEntity):
+class RecommendationSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
     def __init__(self,c,kind):
         names={"action":("Recommended Action","mdi:gas-station"),
                "days_until_increase":("Days Until Expected Increase","mdi:calendar-clock"),
@@ -162,7 +178,7 @@ class RecommendationSensor(GasEntity,SensorEntity):
         self.kind=kind
         if kind=="action":
             self._attr_device_class=SensorDeviceClass.ENUM
-            self._attr_options=["Fill Up Now","Wait","Monitor Prices","No Change Expected","Collecting data"]
+            self._attr_options=["Fill Up Now","Wait","Monitor Prices","No Change Expected",COLLECTING_DATA]
         elif kind=="days_until_increase":
             self._attr_native_unit_of_measurement="d"
             self._attr_device_class=SensorDeviceClass.DURATION
@@ -172,7 +188,15 @@ class RecommendationSensor(GasEntity,SensorEntity):
 
     @property
     def native_value(self):
-        return self.data.get("recommendation",{}).get(self.kind)
+        result=self.data.get("recommendation",{})
+        reason=result.get("decision_reason" if self.kind=="action" else "increase_reason")
+        return missing_value_presentation(result.get(self.kind),reason)
+
+    @property
+    def device_class(self):
+        if self.kind=="days_until_increase" and self.native_value==COLLECTING_DATA:
+            return None
+        return getattr(self,"_attr_device_class",None)
 
     @property
     def extra_state_attributes(self):

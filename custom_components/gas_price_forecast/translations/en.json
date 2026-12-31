@@ -105,7 +105,8 @@
         "state": {
           "rising": "Rising",
           "falling": "Falling",
-          "stable": "Stable"
+          "stable": "Stable",
+          "collecting_data": "Collecting data"
         }
       },
       "source_status": {

@@ -45,6 +45,16 @@ def active_market(market, cfg, now, source_names):
 
 
 
+COLLECTING_DATA = "Collecting data"
+
+
+def missing_value_presentation(value, reason):
+    """Only replace an absent value when insufficient history is the known cause."""
+    if value is None and reason == "insufficient_history":
+        return COLLECTING_DATA
+    return value
+
+
 def expected_change(predictions):
     """Earliest significant direction, or No Change across every forecast horizon."""
     for horizon in HORIZONS:
@@ -53,6 +63,8 @@ def expected_change(predictions):
         if direction in ("rising", "falling"):
             return ("Increase" if direction == "rising" else "Decrease", horizon, prediction)
         if direction != "stable":
+            if prediction.get("confidence_reason") == "insufficient_history":
+                return COLLECTING_DATA, None, prediction
             return None, None, {}
     horizon = HORIZONS[-1]
     return "No Change", horizon, predictions[str(horizon)]
@@ -63,9 +75,7 @@ def confidence_presentation(prediction):
     confidence = prediction.get("confidence")
     if confidence is not None:
         return confidence, "%"
-    if prediction.get("confidence_reason") == "insufficient_history":
-        return "Collecting data", None
-    return None, None
+    return missing_value_presentation(None, prediction.get("confidence_reason")), None
 
 def next_change_presentation(predictions):
     """Preserve an actual forecast date; distinguish insufficient history from unknown."""
@@ -77,7 +87,7 @@ def next_change_presentation(predictions):
             except (TypeError, ValueError):
                 return None
     if any(predictions.get(str(h), {}).get("confidence_reason") == "insufficient_history" for h in HORIZONS):
-        return "Collecting data"
+        return COLLECTING_DATA
     return None
 
 
@@ -86,17 +96,19 @@ def refueling_recommendation(predictions, now):
     future=[(h,predictions[str(h)]) for h in HORIZONS if str(h) in predictions and predictions[str(h)].get("date","")>=now]
     increase=next(((h,p) for h,p in future if p.get("trend")=="rising"),None)
     first_change=next(((h,p) for h,p in future if p.get("trend") in ("rising","falling")),None)
-    result={"action":None,"days_until_increase":None,"expected_increase":None,"increase_date":None,"decision_reason":"forecast_missing"}
+    result={"action":None,"days_until_increase":None,"expected_increase":None,"increase_date":None,"decision_reason":"forecast_missing","increase_reason":"forecast_missing"}
     if not future:
         return result
     if increase:
         h,p=increase
         result.update(days_until_increase=(date.fromisoformat(p["date"])-date.fromisoformat(now)).days,
                       expected_increase=p["change"],increase_date=p["date"],
-                      increase_confidence=p.get("confidence"),increase_provisional=p.get("method")=="provisional")
+                      increase_confidence=p.get("confidence"),increase_provisional=p.get("method")=="provisional",increase_reason=None)
+    else:
+        result["increase_reason"]="insufficient_history" if any(p.get("confidence_reason")=="insufficient_history" for _,p in future) else "no_increase_predicted"
     target=first_change[1] if first_change else future[-1][1]
     if target.get("confidence_reason")=="insufficient_history":
-        result.update(action="Collecting data",decision_reason="insufficient_history")
+        result.update(action=COLLECTING_DATA,decision_reason="insufficient_history")
     elif target.get("method")=="provisional" or target.get("confidence") is None or target["confidence"]<55:
         result.update(action="Monitor Prices",decision_reason="unvalidated_or_low_confidence")
     elif first_change:

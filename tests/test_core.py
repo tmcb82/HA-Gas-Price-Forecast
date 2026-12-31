@@ -18,7 +18,7 @@ from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekl
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
-from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -299,6 +299,38 @@ class ExpectedChangeTests(unittest.TestCase):
         self.assertEqual(expected_change({}),(None,None,{}))
         self.assertEqual(expected_change({"1":{"trend":"stable"}}),(None,None,{}))
 
+class MissingValuePresentationTests(unittest.TestCase):
+    def test_only_explicit_insufficient_history_replaces_missing_value(self):
+        self.assertEqual(missing_value_presentation(None,"insufficient_history"),"Collecting data")
+        for reason in (None,"forecast_missing","market_data_unavailable","unvalidated","no_increase_predicted"):
+            self.assertIsNone(missing_value_presentation(None,reason))
+        for value in (0,0.0,3.25,-.13,"stable",date(2027,1,1)):
+            self.assertEqual(missing_value_presentation(value,"insufficient_history"),value)
+
+    def test_expected_change_collecting_only_when_direction_is_missing(self):
+        p={"1":{"confidence_reason":"insufficient_history"}}
+        self.assertEqual(expected_change(p),("Collecting data",None,p["1"]))
+        p["1"]["trend"]="rising"
+        self.assertEqual(expected_change(p)[0],"Increase")
+        p["1"]={"confidence_reason":"market_data_unavailable"}
+        self.assertIsNone(expected_change(p)[0])
+
+    def test_increase_reason_is_independent_of_action_and_only_future_forecasts(self):
+        p={"1":{"date":"2027-01-01","trend":"falling","change":-.1,"confidence":80,"method":"ensemble"},
+           "7":{"date":"2027-01-07","trend":"stable","confidence_reason":"insufficient_history"}}
+        result=refueling_recommendation(p,"2026-12-31")
+        self.assertEqual(result["action"],"Wait")
+        self.assertEqual(result["increase_reason"],"insufficient_history")
+        self.assertIsNone(result["days_until_increase"])
+        self.assertIsNone(result["expected_increase"])
+        p["7"].update(trend="rising",change=.12)
+        result=refueling_recommendation(p,"2026-12-31")
+        self.assertEqual((result["days_until_increase"],result["expected_increase"],result["increase_reason"]),(7,.12,None))
+        p["7"].update(trend="stable",confidence_reason="market_data_unavailable")
+        self.assertEqual(refueling_recommendation(p,"2026-12-31")["increase_reason"],"no_increase_predicted")
+        self.assertEqual(refueling_recommendation(p,"2027-01-08")["increase_reason"],"forecast_missing")
+
+
 class SensorNamingTests(unittest.TestCase):
     def test_regular_display_name_without_prefix(self):
         for suffix, name in (("gas price","Gas price"),("price trend","Price trend"),
@@ -525,6 +557,50 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.data["forecasts"]["regular"]["7"]={"trend":"rising","date":"2027-01-07"}
                 self.assertEqual(change_date.native_value,date(2027,1,7))
                 self.assertEqual(change_date.device_class,"date")
+                by_key={e._attr_unique_id.removeprefix("entry_"):e for e in entities}
+                # Confirm each forecast sensor can display collecting when its value
+                # is absent for this reason, and numeric metadata is restored later.
+                c.data["forecasts"]={"regular":{str(h):{"confidence_reason":"insufficient_history","date":shift("2026-12-31",h)} for h in (1,3,7,14)}}
+                c.data["recommendation"]=refueling_recommendation(c.data["forecasts"]["regular"],"2026-12-31")
+                numeric_keys=["regular_change_7","regular_forecast_7","regular_confidence_7","days_until_increase","expected_increase"]+[f"regular_price_{h}" for h in (1,3,7,14)]
+                for key in numeric_keys:
+                    sensor=by_key[key]
+                    self.assertTrue(sensor.available,key)
+                    self.assertEqual(sensor.native_value,"Collecting data",key)
+                    self.assertIsNone(sensor.native_unit_of_measurement,key)
+                    self.assertIsNone(sensor.suggested_display_precision,key)
+                self.assertIsNone(by_key["days_until_increase"].device_class)
+                self.assertEqual(by_key["regular_trend_7"].native_value,"collecting_data")
+                self.assertIn("collecting_data",by_key["regular_trend_7"]._attr_options)
+                self.assertEqual(by_key["regular_expected_change"].native_value,"Collecting data")
+                self.assertEqual(by_key["action"].native_value,"Collecting data")
+                for h,p in c.data["forecasts"]["regular"].items():
+                    p.update(trend="stable",price=3.0,change=0.0,confidence=0.0)
+                c.data["forecasts"]["regular"]["7"].update(trend="rising",change=.15,price=3.15)
+                c.data["recommendation"]=refueling_recommendation(c.data["forecasts"]["regular"],"2026-12-31")
+                self.assertEqual(by_key["days_until_increase"].native_value,7)
+                self.assertEqual(by_key["days_until_increase"].native_unit_of_measurement,"d")
+                self.assertEqual(by_key["days_until_increase"].device_class,"duration")
+                self.assertEqual(by_key["expected_increase"].native_value,.15)
+                self.assertEqual(by_key["expected_increase"].native_unit_of_measurement,"USD/gal")
+                self.assertEqual(by_key["expected_increase"].suggested_display_precision,3)
+                self.assertEqual(by_key["regular_price_1"].native_value,3.0)
+                self.assertEqual(by_key["regular_price_1"].suggested_display_precision,3)
+                self.assertEqual(by_key["regular_change_7"].native_value,.15)
+                self.assertEqual(by_key["regular_confidence_7"].native_value,0)
+                self.assertEqual(by_key["regular_confidence_7"].native_unit_of_measurement,"%")
+                self.assertEqual(by_key["regular_expected_change"].native_value,"Increase")
+                for p in c.data["forecasts"]["regular"].values():
+                    p.update(trend="stable",confidence_reason="market_data_unavailable",confidence=None)
+                c.data["recommendation"]=refueling_recommendation(c.data["forecasts"]["regular"],"2026-12-31")
+                self.assertIsNone(by_key["days_until_increase"].native_value)
+                self.assertIsNone(by_key["expected_increase"].native_value)
+                self.assertIsNone(by_key["regular_confidence_7"].native_value)
+                self.assertIsNone(change_date.native_value)
+                self.assertEqual(by_key["regular_expected_change"].native_value,"No Change")
+                self.assertFalse(by_key["regular_price"].available)
+                self.assertFalse(by_key["oil"].available)
+                self.assertEqual(by_key["source_status"].native_value,"initializing")
                 c.config={**DEFAULTS,"forecast":False}
                 entities=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)
