@@ -1,6 +1,6 @@
 from datetime import date
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
-from .const import DOMAIN,HORIZONS,PADD,fuel_sensor_name
+from .const import DOMAIN,HORIZONS,PADD,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from .entity import GasEntity
 from .engine import expected_change
 
@@ -62,7 +62,8 @@ class ForecastSensor(GasEntity,SensorEntity):
             self._attr_device_class=SensorDeviceClass.DATE
         if kind=="trend":
             self._attr_device_class=SensorDeviceClass.ENUM
-            self._attr_options=["rising","falling","stable"]
+            self._attr_options=list(TREND_STATES)
+            self._attr_translation_key="price_trend"
     @property
     def predictions(self):
         return self.data.get("forecasts",{}).get(self.fuel,{})
@@ -141,6 +142,9 @@ class MarketSensor(GasEntity,SensorEntity):
         return {"observation_date":self.observation.get("date"),"source":self.observation.get("source") or ("EIA" if self.kind=="supply" else self.coordinator.config["provider"]),"region":f"PADD {PADD[self.coordinator.config['state']]}" if self.kind=="supply" else None,"source_warning":self.data.get("market_errors",{}).get(self.kind)}
 
 class SourceStatusSensor(GasEntity,SensorEntity):
+    _attr_device_class=SensorDeviceClass.ENUM
+    _attr_options=list(SOURCE_STATUS_STATES)
+    _attr_translation_key="source_status"
     def __init__(self,c):
         super().__init__(c,"source_status","Data source status","mdi:server-network")
     @property

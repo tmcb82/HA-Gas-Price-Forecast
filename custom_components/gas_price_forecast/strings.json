@@ -94,5 +94,24 @@
       "select_fuel": "Select at least one fuel type.",
       "fred_key_required": "A FRED API key is required."
     }
+  },
+  "entity": {
+    "sensor": {
+      "price_trend": {
+        "state": {
+          "rising": "Rising",
+          "falling": "Falling",
+          "stable": "Stable"
+        }
+      },
+      "source_status": {
+        "state": {
+          "initializing": "Initializing",
+          "connected": "Connected",
+          "partial": "Partial",
+          "market_data_unavailable": "Market Data Unavailable"
+        }
+      }
+    }
   }
 }

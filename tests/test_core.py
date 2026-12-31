@@ -1,5 +1,6 @@
 """Standalone source and forecast tests; run python -m unittest discover -s tests."""
 import importlib
+import json
 import pathlib
 import sys
 import types
@@ -15,7 +16,7 @@ pkg.__path__=[str(root/"custom_components/gas_price_forecast")]
 sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
-from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name
+from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL
 from gas_price_forecast.engine import active_market,build_forecasts,expected_change
 
@@ -308,5 +309,16 @@ class SensorNamingTests(unittest.TestCase):
     def test_other_grades_keep_prefix(self):
         for fuel, name in (("midgrade","Midgrade"),("premium","Premium"),("diesel","Diesel")):
             self.assertEqual(fuel_sensor_name(fuel,"price forecast"),f"{name} price forecast")
+
+class StateDisplayTests(unittest.TestCase):
+    def test_text_state_display_translations(self):
+        for filename in ("strings.json","translations/en.json"):
+            data=json.loads((root/"custom_components/gas_price_forecast"/filename).read_text())
+            sensors=data["entity"]["sensor"]
+            for key, states in (("price_trend",TREND_STATES),("source_status",SOURCE_STATUS_STATES)):
+                labels=sensors[key]["state"]
+                self.assertEqual(set(labels),set(states))
+                self.assertTrue(all(label[0].isupper() for label in labels.values()))
+                self.assertTrue(all("_" not in label for label in labels.values()))
 
 if __name__=="__main__":unittest.main()
