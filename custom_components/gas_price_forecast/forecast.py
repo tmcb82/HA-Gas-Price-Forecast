@@ -24,7 +24,7 @@ def clip(x, low, high):
 
 def features(local, market, day, provider, cycle=True):
     # Delay historical market inputs to approximate their actual publication.
-    mday = shift(day, -3 if provider == "eia" else -1)
+    mday = shift(day, -3 if provider in ("eia","fred") else -1)
     oil, gas, supply = (market.get(k,{}) for k in ("oil","wholesale","supply"))
     retail = [difference(local,day,n,0) for n in (1,3,7,14,30)]
     oil_d = [difference(oil,mday,n,4) for n in (1,3,7,14,30)]
@@ -75,7 +75,7 @@ def heuristic(local, market, day, h, provider):
     if retail is None:
         retail=difference(local,day,1,0)
         retail=(retail or 0)*3
-    md=shift(day,-3 if provider=="eia" else -1)
+    md=shift(day,-3 if provider in ("eia","fred") else -1)
     oil=difference(market.get("oil",{}),md,14,4)
     wholesale=difference(market.get("wholesale",{}),md,7,4)
     # Prior: crude per gallon conversion, partial transmission and retail momentum.

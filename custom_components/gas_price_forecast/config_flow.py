@@ -13,9 +13,10 @@ def settings_schema(values):
     return vol.Schema({
         vol.Required("fuels",default=values["fuels"]):select(FUELS,True),
         vol.Required("forecast",default=values["forecast"]):bool,
-        vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free; optional API key)","trading_economics":"Trading Economics (API subscription)"}),
+        vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free; optional API key)","fred":"FRED (free API key)","trading_economics":"Trading Economics (API subscription)"}),
         vol.Optional("api_key",default=values.get("api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         vol.Optional("eia_api_key",default=values.get("eia_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        vol.Optional("fred_api_key",default=values.get("fred_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         vol.Required("wholesale",default=values["wholesale"]):bool,
         vol.Required("regional",default=values["regional"]):bool,
         vol.Required("threshold",default=values["threshold"]):selector.NumberSelector(selector.NumberSelectorConfig(min=.01,max=.5,step=.01,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="USD/gal")),
@@ -25,6 +26,8 @@ def settings_schema(values):
 async def validate_settings(hass, state, data):
     if not data["fuels"]:
         return {"fuels":"select_fuel"}
+    if data["forecast"] and data["provider"]=="fred" and not data.get("fred_api_key","").strip():
+        return {"fred_api_key":"fred_key_required"}
     if data["forecast"] and data["provider"]=="trading_economics" and not data.get("api_key","").strip():
         return {"api_key":"api_key_required"}
     if data["forecast"] and data["provider"]=="trading_economics":

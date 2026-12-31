@@ -27,17 +27,19 @@
           "regional": "Include regional gasoline stocks (EIA)",
           "threshold": "Minimum significant price change",
           "refresh_hours": "Refresh interval",
-          "eia_api_key": "EIA API key (optional, free)"
+          "eia_api_key": "EIA API key (optional, free)",
+          "fred_api_key": "FRED API key (free; optional EIA fallback)"
         },
         "data_description": {
           "fuels": "Select one or more fuel grades.",
-          "provider": "EIA is free. An optional registered API key uses the official API instead of public webpages; Trading Economics needs a subscription.",
+          "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
           "threshold": "Minimum absolute projected change, in dollars per gallon.",
-          "regional": "Uses EIA regional PADD gasoline inventories.",
+          "regional": "Regional PADD gasoline inventory still requires EIA; disable if unavailable.",
           "refresh_hours": "AAA publishes daily; market data can change on business days.",
-          "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat."
+          "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat.",
+          "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys."
         }
       }
     },
@@ -45,7 +47,8 @@
       "aaa_connection": "Unable to retrieve AAA price tables. Please try again.",
       "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
       "api_key_required": "A Trading Economics API key is required.",
-      "select_fuel": "Select at least one fuel type."
+      "select_fuel": "Select at least one fuel type.",
+      "fred_key_required": "A FRED API key is required."
     },
     "abort": {
       "already_configured": "This location is already configured."
@@ -64,17 +67,19 @@
           "regional": "Include regional gasoline stocks (EIA)",
           "threshold": "Minimum significant price change",
           "refresh_hours": "Refresh interval",
-          "eia_api_key": "EIA API key (optional, free)"
+          "eia_api_key": "EIA API key (optional, free)",
+          "fred_api_key": "FRED API key (free; optional EIA fallback)"
         },
         "data_description": {
           "fuels": "Select one or more fuel grades.",
-          "provider": "EIA is free. An optional registered API key uses the official API instead of public webpages; Trading Economics needs a subscription.",
+          "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
           "threshold": "Minimum absolute projected change, in dollars per gallon.",
-          "regional": "Uses EIA regional PADD gasoline inventories.",
+          "regional": "Regional PADD gasoline inventory still requires EIA; disable if unavailable.",
           "refresh_hours": "AAA publishes daily; market data can change on business days.",
-          "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat."
+          "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat.",
+          "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys."
         }
       }
     },
@@ -82,7 +87,8 @@
       "aaa_connection": "Unable to retrieve AAA price tables. Please try again.",
       "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
       "api_key_required": "A Trading Economics API key is required.",
-      "select_fuel": "Select at least one fuel type."
+      "select_fuel": "Select at least one fuel type.",
+      "fred_key_required": "A FRED API key is required."
     }
   }
 }

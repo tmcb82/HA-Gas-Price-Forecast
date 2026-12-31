@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.3 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v1.0.4 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -33,7 +33,7 @@ All settings are native UI fields. Options can be changed from the integration's
 - State and metro area: all 50 states and DC are offered; named areas are loaded from live AAA tables. If AAA lacks a specific city, use the statewide average or an offered metro.
 - Fuel grades: regular, midgrade, premium, diesel (if AAA publishes that grade).
 - Forecasts: enabled by default.
-- Market provider: EIA (free, optional registered API key) or Trading Economics (requires a valid subscribed key with historical commodity access).
+- Market provider: EIA (free, optional registered API key), FRED (free registered key), or Trading Economics (requires a valid subscribed key with historical commodity access).
 - Wholesale gasoline: optional additional market signal.
 - Regional supply: optional public EIA PADD gasoline stocks. The state maps to its petroleum defense district, not county-specific stock.
 - Minimum significant price change: default $0.05/gallon.
@@ -104,6 +104,17 @@ If the market status shows EIA HTTP 403, the market data website is refusing the
 The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
 
 No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
+## v1.0.4: Official FRED API provider
+
+If EIA returns an HTML HTTP 403 denial and the public FRED CSV times out:
+
+1. Request a free FRED API key at https://fredaccount.stlouisfed.org/apikeys.
+2. Update the integration through HACS and restart Home Assistant.
+3. Open Gas Price Forecast → Configure, select **FRED (free API key)**, enter the key in the FRED field, and save.
+4. Keep your EIA key if you want to continue attempting regional gasoline inventory. If inventory is still unavailable, turn off **Include regional gasoline stocks (EIA)**.
+
+FRED API requests go directly to the documented https://api.stlouisfed.org/fred/series/observations endpoint for WTI and New York Harbor gasoline, which are the same EIA spot price series. EIA and FRED automatically fall back to one another for these two series if both keys are configured, respecting the selected primary provider. The public FRED CSV remains a final fallback. Regional inventories still require EIA; no substitute is fabricated. Switching providers preserves local AAA history. Trading Economics remains a separate subscription-based option rather than mixing different spot and futures series automatically.
 
 ## v1.0.3: Simplified official EIA API requests
 

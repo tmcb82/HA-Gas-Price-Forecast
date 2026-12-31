@@ -16,7 +16,7 @@ sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS
-from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail
+from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api
 from gas_price_forecast.engine import active_market,build_forecasts
 
 class SourcesTest(unittest.TestCase):
@@ -185,5 +185,51 @@ class EIAApiTests(unittest.IsolatedAsyncioTestCase):
             fallback.assert_not_awaited()
         self.assertEqual(data,{})
         self.assertIn("API key recommended",warning)
+
+class FREDApiTests(unittest.IsolatedAsyncioTestCase):
+    def test_parse_fred_api(self):
+        rows = {"observations":[{"date":"2026-12-29","value":"80.90"},
+            {"date":"2026-12-30","value":"."},{"date":"2027-01-01","value":"123"},
+            {"date":"2024-12-30","value":"50"},{"date":"bad","value":"90"},
+            {"date":"2026-12-28","value":"NaN"}]}
+        self.assertEqual(parse_fred_api(rows,date(2026,12,31)),{"2026-12-29":80.9})
+        with self.assertRaises(SourceError) as e:
+            parse_fred_api({"error_message":"secret-test"},date(2026,12,31))
+        self.assertNotIn("secret-test",str(e.exception))
+
+    async def test_fred_api_uses_correct_endpoint_and_symbol(self):
+        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value={"observations":[{"date":"2026-12-29","value":"2.25"}]})) as fetch:
+            data=await fred_api(None,"EER_EPMRU_PF4_Y35NY_DPG",asyncio.to_thread,"fred-test-key",date(2026,12,31))
+            args=fetch.await_args.args
+            self.assertEqual(args[1],"https://api.stlouisfed.org/fred/series/observations")
+            self.assertEqual(args[2],{"series_id":"DGASNYH","api_key":"fred-test-key","file_type":"json","observation_start":"2025-10-07","observation_end":"2026-12-31"})
+        self.assertEqual(data,{"2026-12-29":2.25})
+
+    async def test_fred_primary_two_spot_series_independent_of_inventory(self):
+        with patch("gas_price_forecast.sources.fred_api",new=AsyncMock(return_value={"2026-12-29":80.9})) as fred, patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403"))) as eia:
+            r=await markets(None,{**DEFAULTS,"state":"OH","provider":"fred","fred_api_key":"fred-test","eia_api_key":"eia-test"},asyncio.to_thread,date(2026,12,31))
+            self.assertEqual(fred.await_count,2)
+            eia.assert_awaited_once()
+            self.assertEqual(eia.await_args.args[1],"WGTSTP21")
+        self.assertEqual(r["sources"],{"oil":"FRED API","wholesale":"FRED API"})
+        self.assertIn("403",r["errors"]["supply"])
+
+    async def test_fred_fallback_after_eia_denial(self):
+        with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403"))), patch("gas_price_forecast.sources.fred_api",new=AsyncMock(return_value={"2026-12-29":80.9})), patch("gas_price_forecast.sources.fetch",new=AsyncMock()) as csv:
+            data,label,warning=await eia_resilient(None,"RWTC",asyncio.to_thread,today=date(2026,12,31),eia_key="eia-test",fred_key="fred-test")
+            csv.assert_not_awaited()
+        self.assertEqual(label,"FRED API")
+        self.assertIn("403",warning)
+
+    async def test_eia_fallback_after_fred_error(self):
+        with patch("gas_price_forecast.sources.fred_api",new=AsyncMock(side_effect=SourceError("api.stlouisfed.org: HTTP 400"))), patch("gas_price_forecast.sources.eia_api",new=AsyncMock(return_value={"2026-12-29":80.9})):
+            data,label,warning=await eia_resilient(None,"RWTC",asyncio.to_thread,today=date(2026,12,31),eia_key="eia-test",fred_key="fred-test",prefer_fred=True)
+        self.assertEqual(label,"EIA API")
+        self.assertIn("400",warning)
+
+    def test_fred_model_lag_matches_eia(self):
+        local={"2026-12-31":3,"2026-12-30":2.98,"2026-12-24":2.9}
+        market={"oil":{"2026-12-28":80.9,"2026-12-30":100}}
+        self.assertEqual(forecast(local,market,"2026-12-31","eia",.05),forecast(local,market,"2026-12-31","fred",.05))
 
 if __name__=="__main__":unittest.main()

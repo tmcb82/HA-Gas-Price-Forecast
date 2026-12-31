@@ -16,6 +16,7 @@ EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
 FRED_SERIES = {"RWTC":"DCOILWTICO","EER_EPMRU_PF4_Y35NY_DPG":"DGASNYH"}
 LABELS = {"current avg": "current", "yesterday avg": "yesterday", "week ago avg": "week_ago", "month ago avg": "month_ago", "year ago avg": "year_ago"}
 FUEL_HEADERS = {"regular":"regular", "mid":"midgrade", "mid-grade":"midgrade", "midgrade":"midgrade", "premium":"premium", "diesel":"diesel"}
@@ -179,6 +180,36 @@ def parse_fred(text, symbol):
     if not data:
         raise SourceError("FRED CSV observations missing")
     return data
+
+def parse_fred_api(payload, today=None):
+    """Validate observations without exposing upstream error messages."""
+    today = today or date.today()
+    cutoff = (today-timedelta(days=450)).isoformat()
+    if not isinstance(payload, dict) or not isinstance(payload.get("observations"), list):
+        raise SourceError("FRED API returned no observation list")
+    data = {}
+    for row in payload["observations"]:
+        if not isinstance(row, dict):
+            continue
+        try:
+            day = date.fromisoformat(str(row.get("date", ""))).isoformat()
+        except ValueError:
+            continue
+        value = number(row.get("value"))
+        if value is not None and cutoff <= day <= today.isoformat():
+            data[day] = value
+    if not data:
+        raise SourceError("FRED API returned no usable observations")
+    return data
+
+async def fred_api(session, series, executor, key, today=None):
+    today = today or date.today()
+    payload = await fetch(session, FRED_API_URL, {
+        "series_id": FRED_SERIES[series], "api_key": key, "file_type": "json",
+        "observation_start": (today-timedelta(days=450)).isoformat(),
+        "observation_end": today.isoformat(),
+    }, json=True, timeout=25)
+    return await executor(parse_fred_api, payload, today)
 
 def parse_eia_stock_summary(html):
     for _,table in Tables(html).tables:
@@ -349,7 +380,7 @@ def fresh(series, horizon=10, today=None):
     today = today or date.today()
     return bool(series) and (today-timedelta(days=horizon)).isoformat() <= max(series) <= today.isoformat()
 
-async def eia_resilient(session, series, executor, weekly=False, today=None, eia_key=""):
+async def eia_resilient(session, series, executor, weekly=False, today=None, eia_key="", fred_key="", prefer_fred=False):
     # FRED republishes the same EIA spot series; no API subscription needed.
     # Return a stale observation only if all alternatives are stale or fail.
     today = today or date.today()
@@ -357,19 +388,37 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
     candidates = []
     primary_name = "EIA API" if eia_key else "EIA"
     primary_forbidden = False
+    async def try_fred():
+        try:
+            data = await fred_api(session, series, executor, fred_key, today)
+            if fresh(data, 10, today):
+                return data, "FRED API", "; ".join(errors) or None
+            candidates.append((data, "FRED API"))
+            errors.append("FRED API historical data is stale")
+        except Exception as exc:
+            errors.append(error_message(exc))
+        return None
+    if not weekly and fred_key and prefer_fred:
+        result = await try_fred()
+        if result:
+            return result
     try:
         if eia_key:
             primary = await eia_api(session,series,executor,eia_key,weekly,today)
         else:
             primary = await eia(session, series, executor, weekly)
         if fresh(primary, 21 if weekly else 10, today):
-            return primary, primary_name, None
+            return primary, primary_name, "; ".join(errors) or None
         candidates.append((primary,primary_name))
         errors.append(f"{primary_name} historical data is stale")
     except Exception as exc:
         message=error_message(exc)
         errors.append(message)
         primary_forbidden = any(f"{host}: HTTP 403" in message for host in ("www.eia.gov","api.eia.gov"))
+    if not weekly and fred_key and not prefer_fred:
+        result = await try_fred()
+        if result:
+            return result
     # Do not repeat a forbidden website request for weekly inventory.
     if weekly and primary_forbidden:
         return {},None,"; ".join(errors)+("; no independent inventory fallback" if eia_key else "; official EIA API key recommended")
@@ -401,12 +450,14 @@ async def markets(session, config, executor, today=None):
     api_key=(config.get("eia_api_key") or "").strip()
     # The key is optional and only ever sent to the official EIA API domain.
     kwargs={"today":today, **({"eia_key":api_key} if api_key else {})}
+    fred_key=(config.get("fred_api_key") or "").strip()
+    spot_kwargs={**kwargs, **({"fred_key":fred_key,"prefer_fred":config["provider"]=="fred"} if fred_key else {})}
     if config["provider"] == "trading_economics":
         tasks["te"] = te_markets(session, config.get("api_key",""), config["wholesale"])
     else:
-        tasks["oil"] = eia_resilient(session, "RWTC", executor,**kwargs)
+        tasks["oil"] = eia_resilient(session, "RWTC", executor,**spot_kwargs)
         if config["wholesale"]:
-            tasks["wholesale"] = eia_resilient(session, "EER_EPMRU_PF4_Y35NY_DPG", executor,**kwargs)
+            tasks["wholesale"] = eia_resilient(session, "EER_EPMRU_PF4_Y35NY_DPG", executor,**spot_kwargs)
     if config["regional"]:
         tasks["supply"] = eia_resilient(session, f"WGTSTP{PADD[config['state']]}1", executor, weekly=True,**kwargs)
     results = await asyncio.gather(*tasks.values(), return_exceptions=True)
