@@ -25,4 +25,4 @@ class PriceAlert(GasEntity,BinarySensorEntity):
         return self.match is not None
     @property
     def extra_state_attributes(self):
-        return {**(self.match or {}),"source_date":self.data.get("day"),"provisional":bool(self.match and self.match["method"]=="provisional")}
+        return {**(self.match or {}),"source_date":self.data.get("day"),"forecast_mode":self.data.get("forecast_mode"),"provisional":bool(self.match and self.match["method"]=="provisional")}

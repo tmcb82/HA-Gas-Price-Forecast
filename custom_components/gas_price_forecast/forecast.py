@@ -90,7 +90,7 @@ def quantile(values, q):
     lo=int(index)
     return values[lo]+(values[min(lo+1,len(values)-1)]-values[lo])*(index-lo)
 
-def forecast(local, market, day, provider, threshold, fuel="regular"):
+def forecast(local, market, day, provider, threshold, fuel="regular", force_provisional=False):
     current=local[day]
     dates=sorted(d for d in local if shift(day,-400)<=d<=day)
     # Precompute the feature vectors once per data refresh.
@@ -104,7 +104,7 @@ def forecast(local, market, day, provider, threshold, fuel="regular"):
         model_errors=[]
         delta=heuristic(local,market,day,h,provider)
         method="provisional"
-        if len(samples)>=35:
+        if len(samples)>=35 and not force_provisional:
             # Chronological holdout, purged to ensure targets are known at the cutoff.
             cut=max(25,int(len(samples)*.75))
             cutoff=samples[cut][0]

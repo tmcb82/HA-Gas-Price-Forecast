@@ -1,0 +1,176 @@
+"""Standalone source and forecast tests; run python -m unittest discover -s tests."""
+import importlib
+import pathlib
+import sys
+import types
+import unittest
+from unittest.mock import AsyncMock, patch
+import asyncio
+from datetime import date,timedelta
+from math import sin
+
+root=pathlib.Path(__file__).resolve().parents[1]
+pkg=types.ModuleType("gas_price_forecast")
+pkg.__path__=[str(root/"custom_components/gas_price_forecast")]
+sys.modules[pkg.__name__]=pkg
+from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
+from gas_price_forecast.forecast import forecast,fit,predict,shift
+from gas_price_forecast.const import STATES,PADD,DEFAULTS
+from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api
+from gas_price_forecast.engine import active_market,build_forecasts
+
+class SourcesTest(unittest.TestCase):
+    def test_aaa(self):
+        table='<table><tr><th></th><th>Regular</th><th>Mid-Grade</th><th>Diesel</th></tr><tr><td>Current Avg.</td><td>$2.94</td><td>$3.45</td><td>N/A</td></tr><tr><td>Yesterday Avg.</td><td>$2.95</td><td>$3.46</td><td>$4.00</td></tr></table>'
+        day,areas=parse_aaa('<p>Price as of 12/31/26</p>'+table+'<h3 data-title>Columbus</h3>'+table)
+        self.assertEqual(day,"2026-12-31")
+        self.assertEqual(areas["Columbus"]["regular"]["current"],2.94)
+        self.assertEqual(areas["Statewide average"]["midgrade"]["current"],3.45)
+        self.assertNotIn("current",areas["Columbus"]["diesel"])
+    def test_aaa_rejects_missing_date(self):
+        with self.assertRaises(SourceError):parse_aaa('<html></html>')
+    def test_eia_daily(self):
+        table="<table><tr><td>2026 Dec-28 to Jan- 1</td><td>80.1</td><td>81</td><td></td><td>82</td><td></td></tr></table>"
+        self.assertEqual(parse_eia_daily(table),{"2026-12-28":80.1,"2026-12-29":81,"2026-12-31":82})
+    def test_eia_weekly_nested(self):
+        html="<table><tr><td><table><tr><td>2026-Dec</td><td>12/04</td><td>48,581</td><td></td><td></td></tr></table></td></tr></table>"
+        self.assertEqual(parse_eia_weekly(html),{"2026-12-04":48581})
+    def test_te(self):
+        self.assertEqual(parse_te_history([{"Date":"2026-12-31T00:00:00","Close":80.5}]),{"2026-12-31":80.5})
+        with self.assertRaises(SourceError):parse_te_history({"error":"invalid"})
+    def test_states(self):
+        self.assertEqual(len(STATES),51)
+        self.assertEqual(set(STATES),set(PADD))
+
+class ForecastTest(unittest.TestCase):
+    def test_provisional(self):
+        local={"2026-12-31":3,"2026-12-30":2.98,"2026-12-24":2.9}
+        p=forecast(local,{},"2026-12-31","eia",.05)
+        self.assertEqual(set(p),{"1","3","7","14"})
+        for v in p.values():
+            self.assertIsNone(v["confidence"])
+            self.assertEqual(v["method"],"provisional")
+        self.assertEqual(p["14"]["date"],"2027-01-14")
+    def test_trained_finite(self):
+        start=date(2026,1,1)
+        local={(start+timedelta(days=i)).isoformat():3+.15*sin(i/8)+.001*i for i in range(140)}
+        oil={(start+timedelta(days=i)).isoformat():80+3*sin(i/8) for i in range(-30,140)}
+        outputs=forecast(local,{"oil":oil},max(local),"eia",.05)
+        for v in outputs.values():
+            self.assertIn(v["method"],("adaptive_ridge","persistence"))
+            self.assertGreaterEqual(v["confidence"],0)
+            self.assertLessEqual(v["confidence"],100)
+            self.assertLessEqual(v["low"],v["high"])
+            self.assertGreater(v["validation_samples"],0)
+    def test_ridge(self):
+        rows=[([i],2*i+3) for i in range(1,30)]
+        self.assertAlmostEqual(predict(fit(rows,.0001),[30]),63,places=3)
+    def test_future_data_not_used(self):
+        local={"2026-12-31":3,"2026-12-24":2.9}
+        a=forecast(local,{},"2026-12-31","eia",.05)
+        b=forecast({**local,"2027-01-07":8},{"oil":{"2027-01-01":300}},"2026-12-31","eia",.05)
+        self.assertEqual(a,b)
+
+class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fred_fallback_after_eia_error(self):
+        with patch("gas_price_forecast.sources.eia",new=AsyncMock(side_effect=SourceError("EIA HTTP 403"))), patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value="observation_date,DCOILWTICO\n2026-12-29,80.9\n2026-12-30,\n")):
+            data,source,warning=await eia_resilient(None,"RWTC",asyncio.to_thread,today=date(2026,12,31))
+        self.assertEqual(data,{"2026-12-29":80.9})
+        self.assertEqual(source,"EIA via FRED")
+        self.assertIn("403",warning)
+
+    async def test_independent_series(self):
+        async def mock_eia(session,series,executor,weekly=False,today=None):
+            if series=="RWTC":
+                return {},None,"oil failed"
+            return {"2026-12-29":2.2 if not weekly else 48000},"EIA",None
+        with patch("gas_price_forecast.sources.eia_resilient",side_effect=mock_eia):
+            r=await markets(None,{**DEFAULTS,"state":"OH"},asyncio.to_thread,today=date(2026,12,31))
+        self.assertEqual(set(r["series"]),{"wholesale","supply"})
+        self.assertEqual(r["errors"]["oil"],"oil failed")
+
+    async def test_te_failure_does_not_block_regional(self):
+        with patch("gas_price_forecast.sources.te_markets",new=AsyncMock(side_effect=SourceError("HTTP 401"))),patch("gas_price_forecast.sources.eia_resilient",new=AsyncMock(return_value=({"2026-12-25":48000},"EIA",None))):
+            result=await markets(None,{**DEFAULTS,"state":"OH","provider":"trading_economics"},asyncio.to_thread)
+        self.assertIn("supply",result["series"])
+        self.assertIn("401",result["errors"]["oil"])
+
+    async def test_both_endpoints_fail(self):
+        with patch("gas_price_forecast.sources.eia",new=AsyncMock(side_effect=SourceError("HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock(side_effect=SourceError("timeout"))):
+            data,source,warning=await eia_resilient(None,"RWTC",asyncio.to_thread,today=date(2026,12,31))
+        self.assertEqual(data,{})
+        self.assertIsNone(source)
+        self.assertIn("403",warning)
+        self.assertIn("timeout",warning)
+
+    def test_stock_summary(self):
+        html="<table><tr><th></th><th>12/11/26</th><th>12/18/26</th><th>12/25/26</th></tr><tr><td><table><tr><td>Total Motor Gasoline</td></tr></table></td><td>49,424</td><td>49,534</td><td>48,831</td></tr></table>"
+        self.assertEqual(parse_eia_stock_summary(html)["2026-12-25"],48831)
+
+    def test_market_outage_produces_local_only_forecast(self):
+        latest,active,states,mode=active_market({},DEFAULTS,"2026-12-31",{})
+        self.assertEqual(mode,"local_only")
+        self.assertEqual(states["oil"],"missing")
+        local={"regular":{"2026-12-31":3,"2026-12-30":2.98,"2026-12-24":2.9}}
+        predictions=build_forecasts(local,active,"2026-12-31",DEFAULTS,mode)["regular"]
+        self.assertEqual(len(predictions),4)
+        self.assertTrue(all(p["method"]=="provisional" and p["data_mode"]=="local_only" and p["confidence"] is None for p in predictions.values()))
+
+    def test_stale_oil_not_used(self):
+        market={"oil":{"2026-12-01":80},"wholesale":{"2026-12-29":2.2}}
+        latest,active,states,mode=active_market(market,DEFAULTS,"2026-12-31",{})
+        self.assertEqual(mode,"partial_market")
+        self.assertEqual(states["oil"],"stale")
+        self.assertNotIn("oil",active)
+        self.assertIn("wholesale",active)
+
+    def test_market_ready(self):
+        market={"oil":{"2026-12-29":80.9},"wholesale":{"2026-12-29":2.225},"supply":{"2026-12-25":48831}}
+        latest,active,states,mode=active_market(market,DEFAULTS,"2026-12-31",{"oil":"EIA via FRED"})
+        self.assertEqual(mode,"market")
+        self.assertTrue(all(v=="available" for v in states.values()))
+        self.assertEqual(latest["oil"]["source"],"EIA via FRED")
+
+class EIAApiTests(unittest.IsolatedAsyncioTestCase):
+    def test_api_response_validation(self):
+        response={"response":{"data":[{"period":"2026-12-29","series":"RWTC","value":"80.9"},{"period":"2026-12-30","series":"RWTC","value":None},{"period":"2027-01-01","series":"RWTC","value":"85"},{"period":"2026-12-28","series":"OTHER","value":"1"}]}}
+        self.assertEqual(parse_eia_api(response,"RWTC",date(2026,12,31)),{"2026-12-29":80.9})
+        with self.assertRaises(SourceError) as e:
+            parse_eia_api({"error":"private credential example"},"RWTC",date(2026,12,31))
+        self.assertNotIn("private",str(e.exception))
+
+    async def test_api_endpoint_uses_key_and_weekly_series(self):
+        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value={"response":{"data":[{"period":"2026-12-25","series":"WGTSTP21","value":48831}]}})) as fetch:
+            result=await eia_api(None,"WGTSTP21",asyncio.to_thread,"test-key",True,date(2026,12,31))
+            args=fetch.await_args.args
+            self.assertEqual(args[1],"https://api.eia.gov/v2/seriesid/PET.WGTSTP21.W")
+            self.assertEqual(args[2]["api_key"],"test-key")
+        self.assertEqual(result,{"2026-12-25":48831})
+
+    async def test_api_takes_precedence(self):
+        with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(return_value={"2026-12-29":80.9})) as api, patch("gas_price_forecast.sources.eia",new=AsyncMock()) as web:
+            data,label,warning=await eia_resilient(None,"RWTC",asyncio.to_thread,today=date(2026,12,31),eia_key="test-key")
+            api.assert_awaited_once()
+            web.assert_not_awaited()
+        self.assertEqual(label,"EIA API")
+        self.assertIsNone(warning)
+
+    async def test_bounded_fred_and_no_key_disclosure(self):
+        with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value="observation_date,DCOILWTICO\n2026-12-29,80.9\n")) as fetch:
+            data,label,warning=await eia_resilient(None,"RWTC",asyncio.to_thread,today=date(2026,12,31),eia_key="test-key")
+            args=fetch.await_args.args
+            self.assertNotIn("api_key",args[2])
+            self.assertEqual(args[2]["coed"],"2026-12-31")
+            self.assertEqual(args[2]["cosd"],"2025-10-07")
+            self.assertEqual(fetch.await_args.kwargs["timeout"],40)
+        self.assertEqual(label,"EIA via FRED")
+        self.assertNotIn("test-key",warning)
+
+    async def test_no_repeat_forbidden_stock_website(self):
+        with patch("gas_price_forecast.sources.eia",new=AsyncMock(side_effect=SourceError("www.eia.gov: HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock()) as fallback:
+            data,label,warning=await eia_resilient(None,"WGTSTP21",asyncio.to_thread,weekly=True,today=date(2026,12,31))
+            fallback.assert_not_awaited()
+        self.assertEqual(data,{})
+        self.assertIn("API key recommended",warning)
+
+if __name__=="__main__":unittest.main()

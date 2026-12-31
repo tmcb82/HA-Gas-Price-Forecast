@@ -13,8 +13,9 @@ def settings_schema(values):
     return vol.Schema({
         vol.Required("fuels",default=values["fuels"]):select(FUELS,True),
         vol.Required("forecast",default=values["forecast"]):bool,
-        vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free, no key)","trading_economics":"Trading Economics (API subscription)"}),
+        vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free; optional API key)","trading_economics":"Trading Economics (API subscription)"}),
         vol.Optional("api_key",default=values.get("api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        vol.Optional("eia_api_key",default=values.get("eia_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         vol.Required("wholesale",default=values["wholesale"]):bool,
         vol.Required("regional",default=values["regional"]):bool,
         vol.Required("threshold",default=values["threshold"]):selector.NumberSelector(selector.NumberSelectorConfig(min=.01,max=.5,step=.01,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="USD/gal")),
@@ -28,7 +29,9 @@ async def validate_settings(hass, state, data):
         return {"api_key":"api_key_required"}
     if data["forecast"] and data["provider"]=="trading_economics":
         try:
-            await markets(async_get_clientsession(hass), {**data,"state":state,"regional":False,"wholesale":False}, hass.async_add_executor_job)
+            report = await markets(async_get_clientsession(hass), {**data,"state":state,"regional":False,"wholesale":False}, hass.async_add_executor_job)
+            if not report["series"].get("oil"):
+                return {"base":"market_connection"}
         except SourceError:
             return {"base":"market_connection"}
     return {}

@@ -7,14 +7,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from .const import DOMAIN, DEFAULTS
-from .sources import aaa, markets, SourceError
-from .forecast import forecast, shift
+from .sources import aaa, markets, error_message
+from .forecast import shift
+from .engine import build_forecasts, active_market
 
 _LOGGER=logging.getLogger(__name__)
-
-def build_forecasts(history, market, day, config):
-    return {fuel:forecast(series,market,day,config["provider"],config["threshold"],fuel)
-            for fuel,series in history.items() if fuel in config["fuels"] and day in series}
 
 class GasCoordinator(DataUpdateCoordinator):
     def __init__(self,hass,entry):
@@ -24,6 +21,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.store=Store(hass,1,f"{DOMAIN}.{entry.entry_id}")
         self.history={}
         self.market={}
+        self.market_sources={}
         self.cached=None
         self.market_error=None
         super().__init__(hass,_LOGGER,name=f"{DOMAIN} {entry.title}",update_interval=timedelta(hours=self.config["refresh_hours"]))
@@ -34,6 +32,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.cached=saved.get("cached")
         if saved.get("provider")==self.config["provider"]:
             self.market=saved.get("market",{})
+            self.market_sources=saved.get("market_sources",{})
 
     async def _async_update_data(self):
         cfg=self.config
@@ -43,10 +42,10 @@ class GasCoordinator(DataUpdateCoordinator):
         async def get_aaa():
             return await aaa(self.session,cfg["state"],self.hass.async_add_executor_job)
         async def get_market():
-            return await markets(self.session,cfg,self.hass.async_add_executor_job) if cfg["forecast"] else {}
+            return await markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now)) if cfg["forecast"] else {"series":{},"sources":{},"errors":{}}
         local_result, market_result=await asyncio.gather(get_aaa(),get_market(),return_exceptions=True)
         if isinstance(local_result,Exception):
-            aaa_error="AAA unavailable; last observation retained"
+            aaa_error=f"AAA unavailable: {error_message(local_result)}"
         else:
             day,areas=local_result
             prices=areas.get(cfg["metro"])
@@ -68,23 +67,35 @@ class GasCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(aaa_error or "AAA price data missing")
         day=self.cached["day"]
         if isinstance(market_result,Exception):
-            self.market_error="Market provider unavailable; cached market history retained"
+            errors={"oil":error_message(market_result)}
         else:
-            self.market_error=None
-            for kind,series in market_result.items():
+            errors=market_result["errors"]
+            for kind,series in market_result["series"].items():
                 self.market.setdefault(kind,{}).update(series)
-            if cfg["forecast"] and any(cfg[option] and not market_result.get(kind) for option,kind in (("wholesale","wholesale"),("regional","supply"))):
-                self.market_error="Optional market series unavailable or delayed"
+            self.market_sources.update(market_result["sources"])
         self.history={fuel:{d:v for d,v in series.items() if cutoff<=d<=now} for fuel,series in self.history.items()}
         self.market={kind:{d:v for d,v in series.items() if cutoff<=d<=now} for kind,series in self.market.items()}
-        active={k:v for k,v in self.market.items() if k=="oil" or (k=="wholesale" and cfg["wholesale"]) or (k=="supply" and cfg["regional"])}
-        latest={kind:{"date":max(series),"value":series[max(series)]} for kind,series in active.items() if series}
+        latest,active,states,mode=active_market(self.market,cfg,now,self.market_sources)
+        if not cfg["forecast"]:
+            mode="disabled"
+            states={}
         local_stale=day<shift(now,-1)
-        market_stale=not latest.get("oil") or latest["oil"]["date"]<shift(now,-10)
+        market_stale=states.get("oil")!="available"
+        for kind,status in states.items():
+            if status!="available":
+                errors.setdefault(kind,f"{kind} data {status}")
+        warning="; ".join(f"{kind}: {value}" for kind,value in errors.items()) or None
+        if warning and warning!=self.market_error:
+            _LOGGER.warning("Gas Price Forecast source status: %s", warning)
+        elif self.market_error and not warning:
+            _LOGGER.info("Gas Price Forecast market data recovered")
+        self.market_error=warning
         forecasts={}
-        if cfg["forecast"] and not local_stale and not market_stale:
-            forecasts=await self.hass.async_add_executor_job(build_forecasts,self.history,active,day,cfg)
-        await self.store.async_save({"history":self.history,"market":self.market,"cached":self.cached,"provider":cfg["provider"]})
+        if cfg["forecast"] and not local_stale:
+            forecasts=await self.hass.async_add_executor_job(build_forecasts,self.history,active,day,cfg,mode)
+        # A temporary feed failure must not require waiting the full normal polling interval.
+        self.update_interval=timedelta(hours=1 if cfg["forecast"] and any(v!="available" for v in states.values()) else cfg["refresh_hours"])
+        await self.store.async_save({"history":self.history,"market":self.market,"cached":self.cached,"provider":cfg["provider"],"market_sources":self.market_sources})
         return {"day":day,"prices":self.cached["prices"],"forecasts":forecasts,"latest":latest,
                 "aaa_error":aaa_error,"market_error":self.market_error,"local_stale":local_stale,
-                "market_stale":market_stale,"updated_at":datetime.now(timezone.utc).isoformat(),"history_days":{f:len(s) for f,s in self.history.items()}}
+                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"history_days":{f:len(s) for f,s in self.history.items()}}

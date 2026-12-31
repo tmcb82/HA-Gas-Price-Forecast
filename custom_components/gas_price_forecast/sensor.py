@@ -14,6 +14,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
             for h in HORIZONS:
                 entities.append(ForecastSensor(c,fuel,"price",h))
     if c.config["forecast"]:
+        entities.append(SourceStatusSensor(c))
         entities.append(MarketSensor(c,"oil","Crude oil price","USD/bbl"))
         if c.config["wholesale"]:
             entities.append(MarketSensor(c,"wholesale","Wholesale gasoline price","USD/gal"))
@@ -37,7 +38,7 @@ class PriceSensor(GasEntity,SensorEntity):
     @property
     def extra_state_attributes(self):
         values=self.data.get("prices",{}).get(self.fuel,{})
-        attrs={**values,"source":"AAA","price_date":self.data.get("day"),"last_checked":self.data.get("updated_at"),"source_warning":self.data.get("aaa_error"),"history_observations":self.data.get("history_days",{}).get(self.fuel,0)}
+        attrs={**values,"source":"AAA","price_date":self.data.get("day"),"last_checked":self.data.get("updated_at"),"source_warning":self.data.get("aaa_error"),"history_observations":self.data.get("history_days",{}).get(self.fuel,0),"market_warning":self.data.get("market_error"),"forecast_mode":self.data.get("forecast_mode")}
         if self.native_value is not None:
             for k in ("yesterday","week_ago","month_ago","year_ago"):
                 if k in values:
@@ -75,7 +76,7 @@ class ForecastSensor(GasEntity,SensorEntity):
     @property
     def extra_state_attributes(self):
         p=self.predictions.get(str(self.horizon),{})
-        attrs={**p,"source_date":self.data.get("day"),"market_provider":self.coordinator.config["provider"],"market_warning":self.data.get("market_error"),"threshold":self.coordinator.config["threshold"]}
+        attrs={**p,"source_date":self.data.get("day"),"market_provider":self.coordinator.config["provider"],"forecast_mode":self.data.get("forecast_mode"),"market_warning":self.data.get("market_error"),"threshold":self.coordinator.config["threshold"]}
         if self.kind in ("forecast","change_date"):
             attrs["forecasts"]=self.predictions
             attrs["timing_note"]="First modeled horizon crossing the selected threshold; not an exact event date."
@@ -98,10 +99,32 @@ class MarketSensor(GasEntity,SensorEntity):
     def available(self):
         if not super().available or self.native_value is None:
             return False
-        if self.kind=="oil":
-            return not self.data.get("market_stale")
-        age=(date.today()-date.fromisoformat(self.observation["date"])).days
-        return age<=(21 if self.kind=="supply" else 10)
+        return self.data.get("market_states",{}).get(self.kind)=="available"
     @property
     def extra_state_attributes(self):
-        return {"observation_date":self.observation.get("date"),"source":"EIA" if self.kind=="supply" else self.coordinator.config["provider"],"region":f"PADD {PADD[self.coordinator.config['state']]}" if self.kind=="supply" else None,"source_warning":self.data.get("market_error")}
+        return {"observation_date":self.observation.get("date"),"source":self.observation.get("source") or ("EIA" if self.kind=="supply" else self.coordinator.config["provider"]),"region":f"PADD {PADD[self.coordinator.config['state']]}" if self.kind=="supply" else None,"source_warning":self.data.get("market_errors",{}).get(self.kind)}
+
+class SourceStatusSensor(GasEntity,SensorEntity):
+    def __init__(self,c):
+        super().__init__(c,"source_status","Data source status","mdi:server-network")
+    @property
+    def native_value(self):
+        states=self.data.get("market_states",{})
+        if not states:
+            return "initializing"
+        if all(v=="available" for v in states.values()):
+            return "connected"
+        if any(v=="available" for v in states.values()):
+            return "partial"
+        return "market_data_unavailable"
+    @property
+    def extra_state_attributes(self):
+        return {"retail_source":"AAA","retail_date":self.data.get("day"),
+                "retail_warning":self.data.get("aaa_error"),
+                "market_provider":self.coordinator.config["provider"],
+                "market_sources":self.data.get("market_sources",{}),
+                "market_states":self.data.get("market_states",{}),
+                "market_errors":self.data.get("market_errors",{}),
+                "market_observations":{k:v["date"] for k,v in self.data.get("latest",{}).items()},
+                "forecast_mode":self.data.get("forecast_mode"),
+                "last_checked":self.data.get("updated_at")}

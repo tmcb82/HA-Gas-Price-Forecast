@@ -1,6 +1,6 @@
 # Gas Price Forecast
 
-Home Assistant custom integration • v1.0.0 • for Home Assistant 2025.1 or newer (target; see validation below).
+Home Assistant custom integration • v1.0.2 • for Home Assistant 2025.1 or newer (target; see validation below).
 
 Track AAA state or named metro-area retail gasoline prices, with optional market-driven local forecasts. No dashboard card, YAML configuration, cloud AI service, or additional Python package is required.
 
@@ -8,21 +8,23 @@ Track AAA state or named metro-area retail gasoline prices, with optional market
 
 ### Manual installation (available now)
 
-1. Extract this archive.
+1. Download and extract the repository source archive.
 2. Copy the entire `custom_components/gas_price_forecast` directory into your Home Assistant configuration directory, so that `/config/custom_components/gas_price_forecast/manifest.json` exists.
 3. Restart Home Assistant.
 4. Go to **Settings → Devices & services → Add integration → Gas Price Forecast**.
 5. Choose a state, then an AAA area (or Statewide average), then fuel types and forecast options. Repeat to track other locations.
 
-### HACS installation (once published)
+### HACS installation (custom repository)
 
-This archive is a repository-ready source package. HACS does not install local ZIP uploads directly.
+1. Open HACS in Home Assistant.
+2. Open the three-dot menu and choose **Custom repositories**.
+3. Enter `https://github.com/tmcb82/HA-Gas-Price-Forecast` and select the **Integration** category.
+4. Add the repository and download Gas Price Forecast.
+5. Restart Home Assistant, then add Gas Price Forecast via **Settings → Devices & services → Add integration**.
 
-1. Create a GitHub repository, and upload the *contents* of the extracted repository folder (not the outer folder). The repository root must contain `hacs.json`, `README.md`, and `custom_components/`.
-2. Before publishing, set `documentation` and `issue_tracker` in the manifest to your actual repository URLs and set the appropriate GitHub codeowner. The packaged values are intended for a potential repository named `tmcb82/gas-price-forecast`; that repository was not created or verified.
-3. Commit the files and optionally create a release tagged `v1.0.0`.
-4. Open HACS → menu → Custom repositories. Enter the repository URL and select **Integration**.
-5. Download Gas Price Forecast, restart, and add the integration as described above.
+[Open this repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=tmcb82&repository=HA-Gas-Price-Forecast&category=integration)
+
+For an existing installation, update or redownload from HACS and restart without removing the integration. Your settings and saved history remain intact.
 
 ## Configuration
 
@@ -31,12 +33,12 @@ All settings are native UI fields. Options can be changed from the integration's
 - State and metro area: all 50 states and DC are offered; named areas are loaded from live AAA tables. If AAA lacks a specific city, use the statewide average or an offered metro.
 - Fuel grades: regular, midgrade, premium, diesel (if AAA publishes that grade).
 - Forecasts: enabled by default.
-- Market provider: EIA (free, no API key) or Trading Economics (requires a valid subscribed key with historical commodity access).
+- Market provider: EIA (free, optional registered API key) or Trading Economics (requires a valid subscribed key with historical commodity access).
 - Wholesale gasoline: optional additional market signal.
 - Regional supply: optional public EIA PADD gasoline stocks. The state maps to its petroleum defense district, not county-specific stock.
 - Minimum significant price change: default $0.05/gallon.
 - Polling: default six hours, configurable 3–24 hours. AAA normally publishes once daily. Market feeds may lag weekends, holidays and publication schedules.
-- API key: stored in HA's configuration entry when Trading Economics is selected; do not share config-entry storage or backups publicly.
+- API keys: stored in HA's configuration entry; do not share config-entry storage or backups publicly. The optional free EIA API key is separate from the Trading Economics key.
 
 ## Entities
 
@@ -48,6 +50,7 @@ For each selected grade:
 - First significant-change forecast date (earliest horizon crossing the threshold)
 - Forecast confidence (empirical validation result, unknown during startup)
 - Price increase/decrease binary sensors suitable for automations
+- Data source status diagnostic sensor (per-source state, exact sanitized error, last observation date, active provider and forecast mode)
 
 Market sensors report oil (USD/bbl), optional gasoline (USD/gal), and regional supply (thousand barrels). Multiple config entries create separate HA devices and entity IDs. HA may choose different entity ID slugs; use the entity picker.
 
@@ -65,7 +68,7 @@ The primary price sensors include AAA publication date, yesterday/week/month/yea
 - Once sufficient matched observations exist, the model uses a chronological holdout with target-date purging and compares its mean absolute error against a no-change baseline. If the fitted model is worse, the forecast uses the persistence baseline. Confidence is the fraction of holdout residual-based outcomes matching the forecast direction; not a guaranteed calibrated probability. Estimated ranges are empirical 10th–90th residual quantiles, not guaranteed coverage.
 - Forecasts are experimental. Abrupt changes, refinery outages, taxes, holiday travel, market shocks, and local competition can defeat predictions. Do not interpret estimated change timing as a guaranteed date. Longer local history (several months or more) improves the ability to evaluate local cycles but does not guarantee improved accuracy.
 - Alerts may be provisional; the binary sensor attributes distinguish provisional status. For automations that need validated predictions, check the `provisional` attribute before sending a notification.
-- If AAA temporarily fails, the last known observation is retained, with a warning and date; data becomes unavailable when older than one day. Market-dependent forecasts are unavailable if oil data is absent or more than 10 calendar days old. Optional market series are best-effort.
+- If AAA temporarily fails, the last known observation is retained, with a warning and date; data becomes unavailable when older than one day. If oil data is missing or more than 10 calendar days old, forecasts continue as explicitly provisional: partial_market when wholesale is fresh, otherwise local_only. No missing market price is fabricated. Actual market sensors remain unavailable when their own data is missing or stale. Optional market series are fetched independently. In case of failures, missing sources are retried hourly. EIA oil and wholesale have a FRED fallback for the same EIA series; regional inventory has a shorter EIA weekly-summary fallback.
 - The EIA source is official historical WTI spot data and New York Harbor regular conventional gasoline spot data, not today's futures settlement or a regional retail quote. Trading Economics uses its commodity benchmark history, which can be CFD-derived and may differ from spot/futures data.
 - This integration is not affiliated with AAA, OPIS, Trading Economics or EIA. Verify source permissions and subscription terms before automated use, distribution or public release; the public availability of a webpage is not itself an authorization to collect or redistribute its data. No source access controls are bypassed.
 
@@ -78,10 +81,34 @@ The primary price sensors include AAA publication date, yesterday/week/month/yea
 - Trading Economics API: https://docs.tradingeconomics.com/markets/historical/
 - Home Assistant integration data retrieval and configuration flows: https://developers.home-assistant.io/docs/integration_fetching_data/
 
+## v1.0.1 recovery update
+
+If updating an existing installation, overwrite the integration directory and restart Home Assistant without removing the config entry. Entity unique IDs and the historical storage key are unchanged. Do not delete the integration entry or its storage file, as removing the entry deletes the saved local history.
+
+If a source is still unavailable, open the **Data Source Status** entity's attributes under Developer Tools → States; they list individual source errors and observations. Also check Settings → System → Logs for Gas Price Forecast source status. Existing credentials are preserved. Forecast confidence may legitimately be unknown until enough observations have accumulated, and next-change date is unknown if no threshold-crossing forecast is present.
+
+FRED fallback series (EIA data, retrieved via Federal Reserve Bank of St. Louis):
+- https://fred.stlouisfed.org/series/DCOILWTICO
+- https://fred.stlouisfed.org/series/DGASNYH
+
+## v1.0.2: EIA HTTP 403 and FRED timeout recovery
+
+If the market status shows EIA HTTP 403, the market data website is refusing the request. The reason for the refusal may depend on your network or the website. The official free EIA API is the recommended alternative; no subscription is necessary.
+
+1. Register for your free individual key at https://www.eia.gov/opendata/register.php.
+2. Update the integration files and restart Home Assistant. Do not remove the integration.
+3. Open Gas Price Forecast → Configure and leave the market provider set to EIA.
+4. Enter the key in **EIA API key (optional, free)**, not in the Trading Economics field. Save.
+5. Inspect Data Source Status; successful API observations display the source as EIA API.
+
+The key uses the official `https://api.eia.gov/v2/seriesid/` endpoint with the same WTI, New York Harbor gasoline and PADD stock series. No artificial data is substituted. With no key supplied, public EIA webpages remain the primary source and FRED remains the spot-price fallback. FRED is now limited to 450 days with a 40-second request timeout. If the regional EIA webpage returns 403, the integration does not immediately try a second page on the same website.
+
+No authenticated EIA key was available in the development environment. The official API request format and response parsing were tested against representative fixtures, and the date-limited live FRED CSV was successfully retrieved. If the official API host is also blocked on your HA network, contact the network administrator or confirm outbound access to api.eia.gov:443; use actual source status rather than inventing a quote.
+
 ## Validation status
 
-- Python compile checks and standalone test suite (10 tests) passed.
-- Public live AAA Ohio and California HTML and EIA WTI, New York Harbor regular gasoline, and Midwest weekly stock HTML retrieved and parsed successfully. Other states and supply regions were not exhaustively tested.
+- Python compile checks and standalone test suite (23 tests) passed, including simulated source failures, independent fetches, fallback recovery and local-only forecasting.
+- Public live AAA Ohio and California HTML and EIA WTI, New York Harbor regular gasoline, and Midwest weekly stock HTML retrieved and parsed successfully. The v1.0.1 async source client also successfully retrieved all three EIA data series and Columbus AAA prices; both FRED CSV feeds and the Midwest summary fallback were independently retrieved and parsed. Other states and supply regions were not exhaustively tested.
 - Trading Economics parser was tested with representative API response fixtures only; no subscribed key was available for end-to-end API verification.
 - Full Home Assistant installation and HACS download were **not** tested on a running HA instance. A local HA dependency installation was attempted but a native extension could not compile without Python development headers. Please treat this as an initial release and verify the config flow and sensors in your installation.
 
