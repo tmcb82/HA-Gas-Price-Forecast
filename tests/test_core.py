@@ -496,7 +496,7 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
         old=[row("regular_price"),row("regular_change_7"),row("regular_alert_rising","binary_sensor"),
              row("premium_price"),row("midgrade_alert_falling","binary_sensor"),row("diesel_price"),
              row("action"),row("eia_test","button"),row("database_size"),row("ai_assisted_predictions"),
-             row("last_successful_ai_assisted_update"),row("unrelated",platform="other")]
+             row("last_successful_ai_assisted_update"),row("ai_source"),row("unrelated",platform="other")]
         helpers.entity_registry=types.SimpleNamespace(async_get=lambda hass:registry,async_entries_for_config_entry=lambda r,k:old)
         coordinator=types.ModuleType("gas_price_forecast.coordinator")
         coordinator.GasCoordinator=Mock(return_value=types.SimpleNamespace(async_load=AsyncMock(),async_config_entry_first_refresh=AsyncMock(),start_ai_schedule=Mock()))
@@ -753,7 +753,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({e._attr_name:e.native_value for e in extras},{"Recommended Action":"Fill Up Now","Days Until Expected Increase":2,"Expected Price Increase":.18})
                 self.assertIn("entry_regular_confidence_7",{e._attr_unique_id for e in entities})
                 self.assertIn("entry_regular_expected_change",{e._attr_unique_id for e in entities})
-                expected={"entry_regular_price","entry_regular_expected_change","entry_action","entry_days_until_increase","entry_expected_increase","entry_source_status","entry_database_size","entry_ai_assisted_predictions","entry_last_successful_ai_assisted_update","entry_oil","entry_wholesale","entry_supply"}
+                expected={"entry_regular_price","entry_regular_expected_change","entry_action","entry_days_until_increase","entry_expected_increase","entry_source_status","entry_database_size","entry_ai_assisted_predictions","entry_ai_source","entry_last_successful_ai_assisted_update","entry_oil","entry_wholesale","entry_supply"}
                 expected.update(f"entry_regular_{kind}_7" for kind in ("trend","change","change_date","confidence","forecast"))
                 expected.update(f"entry_regular_price_{h}" for h in (1,3,7,14))
                 self.assertEqual({e._attr_unique_id for e in entities},expected)
@@ -777,7 +777,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),all_entities.extend)
                 ids={e._attr_unique_id:e for e in all_entities}
                 self.assertEqual(len(all_entities),len(ids))
-                self.assertEqual(len(all_entities),65)
+                self.assertEqual(len(all_entities),66)
                 for f,v in (("regular",3),("midgrade",3.5),("premium",4),("diesel",4.5)):
                     self.assertEqual(ids[f"entry_{f}_price"].native_value,v)
                     self.assertIn(f"entry_{f}_confidence_7",ids)
@@ -828,7 +828,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.config["forecast"]=False
                 only=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),only.extend)
-                self.assertEqual({e._attr_unique_id for e in only},{"entry_diesel_price","entry_database_size","entry_ai_assisted_predictions","entry_last_successful_ai_assisted_update"})
+                self.assertEqual({e._attr_unique_id for e in only},{"entry_diesel_price","entry_database_size","entry_ai_assisted_predictions","entry_ai_source","entry_last_successful_ai_assisted_update"})
                 c.config.update(fuels=["regular"],forecast=True)
                 c.data.pop("recommendations")
                 c.data.pop("prices")
@@ -896,6 +896,32 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.config["ai_enabled"]=True
                 self.assertEqual(ai_status.native_value,"Enabled")
                 self.assertEqual(age.native_value,"Collecting data")
+                ai_source=by_key["ai_source"]
+                self.assertEqual(ai_source._attr_name,"AI Source")
+                self.assertEqual(ai_source._attr_entity_category,"diagnostic")
+                self.assertEqual(set(ai_source._attr_options),{"None","Google Gemini","Anthropic Claude","OpenAI ChatGPT"})
+                from unittest.mock import Mock
+                helper=types.ModuleType("homeassistant.helpers")
+                registry=Mock()
+                registry.entities={"conversation.custom_name":types.SimpleNamespace(platform="google_generative_ai_conversation"),
+                    "ai_task.research":types.SimpleNamespace(platform="anthropic"),
+                    "conversation.other_name":types.SimpleNamespace(platform="openai_conversation"),
+                    "conversation.unsupported":types.SimpleNamespace(platform="ollama")}
+                helper.entity_registry=types.SimpleNamespace(async_get=Mock(return_value=registry))
+                with patch.dict(sys.modules,{"homeassistant.helpers":helper}):
+                    for agent,label in (("conversation.custom_name","Google Gemini"),("ai_task.research","Anthropic Claude"),
+                        ("conversation.other_name","OpenAI ChatGPT"),("conversation.unsupported",None),("conversation.removed",None)):
+                        c.config["ai_agent"]=agent
+                        self.assertEqual(ai_source.native_value,label)
+                    c.config["ai_agent"]="conversation.custom_name"
+                    c.config["ai_enabled"]=False
+                    self.assertEqual(ai_source.native_value,"None")
+                    c.config["ai_enabled"]=True
+                    c.config["forecast"]=False
+                    self.assertEqual(ai_source.native_value,"None")
+                    c.config["forecast"]=True
+                    self.assertEqual(ai_source.native_value,"Google Gemini")
+
                 c.config["forecast"]=False
                 self.assertEqual(ai_status.native_value,"Disabled")
                 self.assertEqual(age.native_value,"Disabled")
@@ -946,7 +972,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.config={**DEFAULTS,"forecast":False}
                 entities=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)
-                self.assertEqual({e._attr_unique_id for e in entities},{"entry_regular_price","entry_database_size","entry_ai_assisted_predictions","entry_last_successful_ai_assisted_update"})
+                self.assertEqual({e._attr_unique_id for e in entities},{"entry_regular_price","entry_database_size","entry_ai_assisted_predictions","entry_ai_source","entry_last_successful_ai_assisted_update"})
             finally:
                 sys.modules.pop("gas_price_forecast.sensor",None)
 

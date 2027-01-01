@@ -5,8 +5,11 @@ from homeassistant.const import UnitOfInformation
 from homeassistant.helpers.entity import EntityCategory
 from .const import DOMAIN,HORIZONS,PADD,TREND_STATES,SOURCE_STATUS_STATES,FUELS,GASOLINE_FUELS,selected_fuels
 from .entity import GasEntity
+from .ai import PROVIDERS
 from .engine import expected_change,confidence_presentation,next_change_presentation,missing_value_presentation,COLLECTING_DATA
 
+AI_SOURCE_LABELS = {platform: ("OpenAI ChatGPT" if platform=="openai_conversation" else provider)
+                    for platform,(provider,_) in PROVIDERS.items()}
 COLLECTING_ICON = "mdi:progress-clock"
 UNKNOWN_ICON = "mdi:help-circle-outline"
 DIRECTION_ICONS = {
@@ -46,7 +49,7 @@ def grade_mode(data,fuel):
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
     fuels=selected_fuels(c.config)
-    entities=[PriceSensor(c,f) for f in fuels]+[DatabaseSizeSensor(c),AIAssistedPredictionsSensor(c),LastSuccessfulAIUpdateSensor(c)]
+    entities=[PriceSensor(c,f) for f in fuels]+[DatabaseSizeSensor(c),AIAssistedPredictionsSensor(c),AISourceSensor(c),LastSuccessfulAIUpdateSensor(c)]
     if c.config["forecast"]:
         for fuel in fuels:
             entities.extend([ExpectedChangeSensor(c,fuel),NextChangeDateSensor(c,fuel),ConfidenceSensor(c,fuel)])
@@ -341,6 +344,32 @@ class AIAssistedPredictionsSensor(GasEntity,SensorEntity):
     @property
     def native_value(self):
         return "Enabled" if ai_predictions_enabled(self.coordinator.config) else "Disabled"
+
+
+class AISourceSensor(GasEntity,SensorEntity):
+    _attr_entity_category=EntityCategory.DIAGNOSTIC
+    _attr_device_class=SensorDeviceClass.ENUM
+    _attr_options=["None",*AI_SOURCE_LABELS.values()]
+
+    def __init__(self,c):
+        super().__init__(c,"ai_source","AI Source","mdi:robot-outline")
+
+    @property
+    def available(self):
+        return True
+
+    @property
+    def native_value(self):
+        if not ai_predictions_enabled(self.coordinator.config):
+            return "None"
+        # Look up the configured agent's actual integration platform, not its
+        # customizable entity ID, display name, availability or past results.
+        from homeassistant.helpers import entity_registry as er
+        agent=self.coordinator.config.get("ai_agent")
+        if not agent or self.hass is None:
+            return None
+        item=er.async_get(self.hass).entities.get(agent)
+        return AI_SOURCE_LABELS.get(item.platform) if item else None
 
 
 class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):

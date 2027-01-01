@@ -9,7 +9,7 @@ PLATFORMS=[Platform.SENSOR,Platform.BUTTON]
 def desired_entity_keys(config):
     """Keep stable regular IDs and create only selected fuel entities."""
     fuels=selected_fuels(config)
-    keys={"database_size","ai_assisted_predictions","last_successful_ai_assisted_update",*(f"{f}_price" for f in fuels)}
+    keys={"database_size","ai_assisted_predictions","ai_source","last_successful_ai_assisted_update",*(f"{f}_price" for f in fuels)}
     if not config["forecast"]:
         return keys
     keys.update(("source_status","oil","eia_test"))
