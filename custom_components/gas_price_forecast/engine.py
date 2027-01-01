@@ -4,14 +4,28 @@ from .forecast import forecast, shift
 from .const import HORIZONS,ADVANCED_MARKET_KINDS
 
 def build_forecasts(history, market, day, config, mode="market", performance=None):
-    result = {}
-    for fuel,series in history.items():
-        if fuel in config["fuels"] and day in series:
-            predictions=forecast(series,market,day,config["provider"],config["threshold"],fuel,force_provisional=mode!="market",live=(performance or {}).get(fuel,{}))
-            for prediction in predictions.values():
-                prediction["data_mode"]=mode
-            result[fuel]=predictions
+    series=history.get("regular",{})
+    if day not in series:
+        return {}
+    predictions=forecast(series,market,day,config["provider"],config["threshold"],force_provisional=mode!="market",live=(performance or {}).get("regular",{}))
+    for prediction in predictions.values():
+        prediction["data_mode"]=mode
+    return {"regular":predictions}
+
+
+def regular_storage(saved):
+    """Retain regular observations and forecasts in their existing storage format."""
+    result=dict(saved)
+    for key in ("history","observed"):
+        series=saved.get(key,{}).get("regular",{})
+        result[key]={"regular":series} if series else {}
+    cached=saved.get("cached")
+    if cached:
+        prices=cached.get("prices",{}).get("regular",{})
+        result["cached"]={**cached,"prices":{"regular":prices}} if "current" in prices else None
+    result["forecast_ledger"]={k:v for k,v in saved.get("forecast_ledger",{}).items() if v.get("fuel")=="regular"}
     return result
+
 
 def active_market(market, cfg, now, source_names):
     requested=["oil"] + (["wholesale"] if cfg["wholesale"] else []) + (["supply"] if cfg["regional"] else [])

@@ -100,56 +100,51 @@ def direction(delta, threshold):
     return "rising" if delta>=threshold else "falling" if delta<=-threshold else "stable"
 
 def record_forecasts(ledger, forecasts, observed, day, mode, threshold, now, provider):
-    """One immutable issued forecast per fuel/origin/horizon; score exact target dates only."""
+    """One immutable regular-grade forecast per origin/horizon; score exact dates."""
     cutoff=shift(now,-450)
-    ledger={k:v for k,v in ledger.items() if v.get("origin","")>=cutoff}
-    # Evaluate first, even when new price forecasts cannot be produced.
+    ledger={k:v for k,v in ledger.items() if v.get("fuel")=="regular" and v.get("origin","")>=cutoff}
+    local=observed.get("regular",{})
     for record in ledger.values():
-        actual=observed.get(record["fuel"],{}).get(record["target"])
+        actual=local.get(record["target"])
         if record.get("actual_change") is None and record["target"]<=now and actual is not None:
             record["actual_change"]=round(actual-record["origin_price"],4)
-    if day!=now:
+    price=local.get(day)
+    if day!=now or price is None:
         return ledger
-    for fuel, predictions in forecasts.items():
-        price=observed.get(fuel,{}).get(day)
-        if price is None:
+    for horizon,pred in forecasts.get("regular",{}).items():
+        key=f"regular:{day}:{horizon}"
+        if key in ledger:
             continue
-        for horizon,pred in predictions.items():
-            key=f"{fuel}:{day}:{horizon}"
-            if key in ledger:
-                continue
-            ledger[key]={"fuel":fuel,"origin":day,"target":pred["date"],"horizon":horizon,
-                         "origin_price":price,"predicted_change":pred["change"],
-                         "candidate_changes":pred.get("candidate_changes",{}),
-                         "method":pred["method"],"data_mode":mode,"threshold":threshold,
-                         "provider":provider,"actual_change":None}
+        ledger[key]={"fuel":"regular","origin":day,"target":pred["date"],"horizon":horizon,
+                     "origin_price":price,"predicted_change":pred["change"],
+                     "candidate_changes":pred.get("candidate_changes",{}),
+                     "method":pred["method"],"data_mode":mode,"threshold":threshold,
+                     "provider":provider,"actual_change":None}
     return ledger
 
 def evaluate_ledger(ledger, day, provider, mode, threshold):
-    """Model performance and residuals grouped by fuel and horizon; no future actuals."""
+    """Regular model performance and residuals grouped by horizon; no future actuals."""
     groups={}
     for r in ledger.values():
         actual=r.get("actual_change")
-        if (actual is None or r.get("target","")>day or r.get("provider")!=provider
+        if (r.get("fuel")!="regular" or actual is None or r.get("target","")>day or r.get("provider")!=provider
                 or r.get("data_mode")!=mode or r.get("threshold")!=threshold
                 or r.get("origin","")<shift(day,-180)):
             continue
-        groups.setdefault(r["fuel"],{}).setdefault(r["horizon"],[]).append(r)
+        groups.setdefault(r["horizon"],[]).append(r)
     result={}
-    for fuel,horizons in groups.items():
-        result[fuel]={}
-        for h,records in horizons.items():
-            records=sorted(records,key=lambda r:r["origin"])
-            residuals=[r["actual_change"]-r["predicted_change"] for r in records]
-            validated=[r for r in records if r.get("method")!="provisional"]
-            validated_residuals=[r["actual_change"]-r["predicted_change"] for r in validated]
-            model_errors={}
-            for r in validated:
-                for m,v in r.get("candidate_changes",{}).items():
-                    model_errors.setdefault(m,[]).append(abs(r["actual_change"]-v))
-            result[fuel][h]={"count":len(records),"validated_count":len(validated),
-                "mae":round(mean(abs(x) for x in residuals),4),
-                "direction_accuracy":round(100*mean(direction(r["actual_change"],threshold)==direction(r["predicted_change"],threshold) for r in records),1),
-                "model_mae":{m:mean(values) for m,values in model_errors.items() if len(values)>=12 and len(values)==len(validated)},
-                "validated_residuals":validated_residuals[-90:]}
-    return result
+    for h,records in groups.items():
+        records=sorted(records,key=lambda r:r["origin"])
+        residuals=[r["actual_change"]-r["predicted_change"] for r in records]
+        validated=[r for r in records if r.get("method")!="provisional"]
+        validated_residuals=[r["actual_change"]-r["predicted_change"] for r in validated]
+        model_errors={}
+        for r in validated:
+            for m,v in r.get("candidate_changes",{}).items():
+                model_errors.setdefault(m,[]).append(abs(r["actual_change"]-v))
+        result[h]={"count":len(records),"validated_count":len(validated),
+            "mae":round(mean(abs(x) for x in residuals),4),
+            "direction_accuracy":round(100*mean(direction(r["actual_change"],threshold)==direction(r["predicted_change"],threshold) for r in records),1),
+            "model_mae":{m:mean(values) for m,values in model_errors.items() if len(values)>=12 and len(values)==len(validated)},
+            "validated_residuals":validated_residuals[-90:]}
+    return {"regular":result} if result else {}

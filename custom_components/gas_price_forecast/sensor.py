@@ -1,26 +1,15 @@
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
-from .const import DOMAIN,HORIZONS,PADD,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
+from .const import DOMAIN,HORIZONS,PADD,TREND_STATES,SOURCE_STATUS_STATES
 from .entity import GasEntity
 from .engine import expected_change,confidence_presentation,next_change_presentation,missing_value_presentation,COLLECTING_DATA
 
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
-    entities=[]
-    for fuel in c.config["fuels"]:
-        entities.append(PriceSensor(c,fuel))
-        if c.config["forecast"]:
-            if fuel == "regular":
-                entities.append(ExpectedChangeSensor(c))
-            for kind in ("trend","change","change_date","confidence","forecast"):
-                if kind=="confidence":
-                    entities.append(ConfidenceSensor(c,fuel))
-                elif kind=="change_date":
-                    entities.append(NextChangeDateSensor(c,fuel))
-                else:
-                    entities.append(ForecastSensor(c,fuel,kind))
-            for h in HORIZONS:
-                entities.append(ForecastSensor(c,fuel,"price",h))
+    entities=[PriceSensor(c)]
     if c.config["forecast"]:
+        entities.extend([ExpectedChangeSensor(c),NextChangeDateSensor(c),ConfidenceSensor(c)])
+        entities.extend(ForecastSensor(c,kind) for kind in ("trend","change","forecast"))
+        entities.extend(ForecastSensor(c,"price",h) for h in HORIZONS)
         entities.extend([RecommendationSensor(c,kind) for kind in ("action","days_until_increase","expected_increase")])
         entities.append(SourceStatusSensor(c))
         entities.append(MarketSensor(c,"oil","Crude oil price","USD/bbl"))
@@ -34,19 +23,18 @@ class PriceSensor(GasEntity,SensorEntity):
     _attr_native_unit_of_measurement="USD/gal"
     _attr_state_class=SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision=3
-    def __init__(self,c,fuel):
-        super().__init__(c,f"{fuel}_price",fuel_sensor_name(fuel,"gas price") if fuel!="diesel" else "Diesel price","mdi:gas-station")
-        self.fuel=fuel
+    def __init__(self,c):
+        super().__init__(c,"regular_price","Gas price","mdi:gas-station")
     @property
     def available(self):
         return super().available and not self.data.get("local_stale") and self.native_value is not None
     @property
     def native_value(self):
-        return self.data.get("prices",{}).get(self.fuel,{}).get("current")
+        return self.data.get("prices",{}).get("regular",{}).get("current")
     @property
     def extra_state_attributes(self):
-        values=self.data.get("prices",{}).get(self.fuel,{})
-        attrs={**values,"source":"AAA","price_date":self.data.get("day"),"last_checked":self.data.get("updated_at"),"source_warning":self.data.get("aaa_error"),"history_observations":self.data.get("history_days",{}).get(self.fuel,0),"market_warning":self.data.get("market_error"),"forecast_mode":self.data.get("forecast_mode")}
+        values=self.data.get("prices",{}).get("regular",{})
+        attrs={**values,"source":"AAA","price_date":self.data.get("day"),"last_checked":self.data.get("updated_at"),"source_warning":self.data.get("aaa_error"),"history_observations":self.data.get("history_days",{}).get("regular",0),"market_warning":self.data.get("market_error"),"forecast_mode":self.data.get("forecast_mode")}
         if self.native_value is not None:
             for k in ("yesterday","week_ago","month_ago","year_ago"):
                 if k in values:
@@ -66,10 +54,10 @@ class HistoryAwareNumericMetadata:
 
 
 class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
-    def __init__(self,c,fuel,kind,horizon=7):
+    def __init__(self,c,kind,horizon=7):
         suffix={"trend":"price trend","change":"predicted price change","change_date":"next significant change date","confidence":"forecast confidence","forecast":"price forecast","price":f"{horizon}-day price forecast"}[kind]
-        super().__init__(c,f"{fuel}_{kind}_{horizon}",fuel_sensor_name(fuel,suffix),"mdi:chart-line")
-        self.fuel=fuel; self.kind=kind; self.horizon=horizon
+        super().__init__(c,f"regular_{kind}_{horizon}",suffix[:1].upper()+suffix[1:],"mdi:chart-line")
+        self.kind=kind; self.horizon=horizon
         if kind in ("price","change","forecast"):
             self._attr_native_unit_of_measurement="USD/gal"
             self._attr_suggested_display_precision=3
@@ -79,7 +67,7 @@ class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
             self._attr_translation_key="price_trend"
     @property
     def predictions(self):
-        return self.data.get("forecasts",{}).get(self.fuel,{})
+        return self.data.get("forecasts",{}).get("regular",{})
     @property
     def available(self):
         return super().available and (self.kind in ("confidence","change_date") or bool(self.predictions))
@@ -98,7 +86,7 @@ class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
         p=self.predictions.get(str(self.horizon),{})
         attrs={**p,"source_date":self.data.get("day"),"market_provider":self.coordinator.config["provider"],"forecast_mode":self.data.get("forecast_mode"),"market_warning":self.data.get("market_error"),"threshold":self.coordinator.config["threshold"]}
         if self.kind in ("forecast","confidence"):
-            performance=self.data.get("performance",{}).get(self.fuel,{}).get(str(self.horizon),{})
+            performance=self.data.get("performance",{}).get("regular",{}).get(str(self.horizon),{})
             attrs["live_evaluation"]={k:performance[k] for k in ("count","validated_count","mae","direction_accuracy") if k in performance}
         if self.kind in ("forecast","change_date"):
             attrs["forecasts"]=self.predictions
@@ -108,8 +96,8 @@ class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
 class NextChangeDateSensor(ForecastSensor):
     """A real date when predicted, or a data-collection status when needed."""
 
-    def __init__(self, coordinator, fuel):
-        super().__init__(coordinator, fuel, "change_date")
+    def __init__(self, coordinator):
+        super().__init__(coordinator, "change_date")
 
     @property
     def device_class(self):
@@ -120,8 +108,8 @@ class NextChangeDateSensor(ForecastSensor):
 class ConfidenceSensor(ForecastSensor):
     """A validated percentage or an explicit data-collection status."""
 
-    def __init__(self, coordinator, fuel):
-        super().__init__(coordinator, fuel, "confidence")
+    def __init__(self, coordinator):
+        super().__init__(coordinator, "confidence")
 
     @property
     def presentation(self):

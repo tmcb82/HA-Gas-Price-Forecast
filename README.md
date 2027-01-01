@@ -1,8 +1,8 @@
 # Gas Price Forecast
 
-**A Home Assistant integration that tracks local fuel prices and forecasts potential increases and decreases.**
+**A Home Assistant integration that tracks local regular gasoline prices and forecasts potential increases and decreases.**
 
-Gas Price Forecast brings average gasoline and diesel prices from AAA into Home Assistant for your selected U.S. state or metropolitan area. It combines local price history with crude oil prices, wholesale gasoline prices, regional fuel inventories, and other market indicators to estimate how prices may change over the next 1, 3, 7, and 14 days.
+Gas Price Forecast brings average regular gasoline prices from AAA into Home Assistant for your selected U.S. state or metropolitan area. It combines local price history with crude oil prices, wholesale gasoline prices, regional fuel inventories, and other market indicators to estimate how prices may change over the next 1, 3, 7, and 14 days.
 
 Use it to monitor fuel costs, decide when to consider filling up, and create your own Home Assistant automations or notifications when a significant price change is expected.
 
@@ -11,7 +11,6 @@ Everything is configured through the Home Assistant interface. No YAML, separate
 ## Features
 
 - **Local fuel prices:** Select any of the 50 U.S. states or Washington, DC, then choose an AAA metropolitan area or the statewide average.
-- **Multiple fuel grades:** Monitor regular, midgrade, premium, and diesel where AAA publishes those prices.
 - **Historical comparisons:** View current prices alongside yesterday, last week, last month, and last year's averages, when available.
 - **Multi-horizon forecasts:** See estimated fuel prices for the next 1, 3, 7, and 14 days.
 - **Price-change predictions:** Identify expected increases, decreases, price trends, estimated changes, and the next significant change date.
@@ -25,7 +24,7 @@ Everything is configured through the Home Assistant interface. No YAML, separate
 
 ### Fuel prices and forecasts
 
-The integration creates the following sensors for each selected fuel grade when forecasts are enabled. Gas price monitoring also works with forecasting disabled.
+The integration creates the following sensors for regular gasoline when forecasts are enabled. Gas price monitoring also works with forecasting disabled.
 
 | Sensor | Description |
 | --- | --- |
@@ -40,13 +39,11 @@ The integration creates the following sensors for each selected fuel grade when 
 | Next significant change date | Earliest modeled date on which the projected increase or decrease reaches the configured threshold. |
 | Forecast confidence | Empirical directional confidence as a percentage when validation data is sufficient. |
 
-Regular-grade entity names omit the word "Regular"; other fuel grades retain their grade prefix.
-
-The **Expected Change** sensor for regular gasoline reports **Increase**, **Decrease**, or **No Change**, based on the earliest significant forecast across the four horizons. Midgrade, premium, and diesel have separate expected-increase and expected-decrease binary sensors.
+The **Expected Change** sensor for regular gasoline reports **Increase**, **Decrease**, or **No Change**, based on the earliest significant forecast across the four horizons.
 
 ### Refueling guidance
 
-These three sensors are created once per configured location when forecasting is enabled. They use regular gasoline if selected, or the first selected grade otherwise.
+These three sensors are created once per configured location when forecasting is enabled. They use regular gasoline.
 
 | Sensor | Description |
 | --- | --- |
@@ -74,7 +71,7 @@ Gas Price Forecast combines local observations with market signals. It does not 
 
 1. **Collect local history.** The integration stores daily AAA observations for each configured location and retains up to 450 days of price history. AAA's yesterday and week-ago comparisons help seed the initial history; missing daily prices are not invented.
 2. **Analyze market conditions.** Crude oil, wholesale gasoline, inventory levels, regional retail prices, refinery activity, and national gasoline demand are considered when available. The model also considers local price momentum, market-to-retail price spreads, day of week, season, and holidays.
-3. **Identify local price cycles.** For gasoline grades, completed price cycles help estimate typical price jumps, periods of decline, and the likelihood of another increase. Diesel does not use the cycle model.
+3. **Identify local price cycles.** Completed price cycles help estimate typical price jumps, periods of decline, and the likelihood of another increase.
 4. **Evaluate prediction models.** Persistence (no change), momentum, cycle analysis, and regularized regression compete in chronological testing. Models are compared against a no-change baseline, with a separate historical holdout used for evaluation.
 5. **Learn from actual outcomes.** Completed forecasts are compared with directly observed AAA prices for their target dates. With sufficient comparable validated results, recent performance can influence model weights and confidence estimates.
 
@@ -97,7 +94,7 @@ When crude oil data is unavailable or stale, the integration continues forecasti
 
 | Source | Data used | Access |
 | --- | --- | --- |
-| [AAA Gas Prices](https://gasprices.aaa.com/) | Statewide and metropolitan retail fuel averages, publication dates, and historical comparisons. | Public website; no API key required. |
+| [AAA Gas Prices](https://gasprices.aaa.com/) | Statewide and metropolitan regular gasoline averages, publication dates, and historical comparisons. | Public website; no API key required. |
 | [U.S. Energy Information Administration (EIA)](https://www.eia.gov/) | WTI crude oil spot price, New York Harbor regular gasoline spot price, regional gasoline stocks, refinery utilization, gasoline production, and product supplied. | Public data and a free optional registered API key. Default market provider. |
 | [Federal Reserve Economic Data (FRED)](https://fred.stlouisfed.org/) | EIA crude oil and wholesale gasoline series, plus regional regular gasoline retail prices. | Free registered API key for the FRED provider; public CSV feeds are supported as fallbacks. |
 | [Trading Economics](https://tradingeconomics.com/commodity/crude-oil) | Historical crude oil and optional gasoline commodity benchmarks. | Optional alternative market provider; a valid API subscription with historical commodity access is required. |
@@ -135,11 +132,10 @@ Regional indicators use EIA Petroleum Administration for Defense Districts (PADD
 
 ### Configuration
 
-Select your state, AAA metro area or statewide average, and preferred fuel grades. Then configure the forecast options:
+Select your state and AAA metro area or statewide average. Regular gasoline is tracked automatically. Then configure the forecast options:
 
 | Option | Default | Description |
 | --- | --- | --- |
-| Fuel types | Regular | Select one or more supported grades. |
 | Enable forecasts | On | Turn off to monitor AAA prices only. |
 | Market data provider | EIA | Choose EIA, FRED, or Trading Economics. |
 | EIA API request format | EIA v2 data API | Native v2 or legacy series-ID adapter. |
@@ -155,6 +151,8 @@ AAA normally publishes one average per day, whereas market data follows its own 
 
 Use **Configure** to change options later, or add another integration instance for a different location. To update, download the new version through HACS and restart Home Assistant without removing the existing integration entry; removing an entry deletes its saved forecast history.
 
+**Upgrading from 2.x:** Version 3.0.0 tracks regular gasoline exclusively. Existing regular entity IDs, settings, and saved regular forecasts are retained. Obsolete fuel-grade entities and integration-managed non-regular history are removed during setup; Home Assistant Recorder history is not explicitly purged. Back up your Home Assistant configuration before updating if you need the previous data.
+
 ## Automations
 
 Use the native Home Assistant automation editor to send a notification when **Expected Change** changes to Increase or Decrease:
@@ -165,7 +163,7 @@ Use the native Home Assistant automation editor to send a notification when **Ex
 4. Optionally require the forecast's `provisional` attribute to be false using a template condition.
 5. Add your preferred notification action.
 
-For other grades, use their expected-increase or expected-decrease binary sensors. No notifications are sent unless you configure an automation.
+No notifications are sent unless you configure an automation.
 
 ## Troubleshooting
 

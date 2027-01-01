@@ -16,9 +16,9 @@ pkg.__path__=[str(root/"custom_components/gas_price_forecast")]
 sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
-from gas_price_forecast.const import STATES,PADD,DEFAULTS,fuel_sensor_name,TREND_STATES,SOURCE_STATUS_STATES
+from gas_price_forecast.const import STATES,PADD,DEFAULTS,TREND_STATES,SOURCE_STATUS_STATES
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
-from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation,regular_storage
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -26,8 +26,8 @@ class SourcesTest(unittest.TestCase):
         day,areas=parse_aaa('<p>Price as of 12/31/26</p>'+table+'<h3 data-title>Columbus</h3>'+table)
         self.assertEqual(day,"2026-12-31")
         self.assertEqual(areas["Columbus"]["regular"]["current"],2.94)
-        self.assertEqual(areas["Statewide average"]["midgrade"]["current"],3.45)
-        self.assertNotIn("current",areas["Columbus"]["diesel"])
+        self.assertEqual(set(areas["Statewide average"]),{"regular"})
+        self.assertEqual(set(areas["Columbus"]),{"regular"})
     def test_aaa_rejects_missing_date(self):
         with self.assertRaises(SourceError):parse_aaa('<html></html>')
     def test_eia_daily(self):
@@ -331,16 +331,81 @@ class MissingValuePresentationTests(unittest.TestCase):
         self.assertEqual(refueling_recommendation(p,"2027-01-08")["increase_reason"],"forecast_missing")
 
 
-class SensorNamingTests(unittest.TestCase):
-    def test_regular_display_name_without_prefix(self):
-        for suffix, name in (("gas price","Gas price"),("price trend","Price trend"),
-                             ("forecast confidence","Forecast confidence"),("1-day price forecast","1-day price forecast"),
-                             ("predicted price change","Predicted price change"),("next significant change date","Next significant change date")):
-            self.assertEqual(fuel_sensor_name("regular",suffix),name)
+class RegularOnlyTests(unittest.TestCase):
+    def test_aaa_ignores_other_grades_and_uses_actual_regular_column(self):
+        table='<table><tr><th></th><th>Premium</th><th>Regular</th><th>Diesel</th></tr><tr><td>Current Avg.</td><td>$3.84</td><td>$2.94</td><td>$3.99</td></tr></table>'
+        no_regular='<table><tr><th></th><th>Regular</th><th>Premium</th></tr><tr><td>Current Avg.</td><td>N/A</td><td>$3.45</td></tr></table>'
+        _,areas=parse_aaa('<p>Price as of 12/31/26</p>'+table+'<h3 data-title>Missing Regular</h3>'+no_regular)
+        self.assertEqual(areas,{"Statewide average":{"regular":{"current":2.94}}})
 
-    def test_other_grades_keep_prefix(self):
-        for fuel, name in (("midgrade","Midgrade"),("premium","Premium"),("diesel","Diesel")):
-            self.assertEqual(fuel_sensor_name(fuel,"price forecast"),f"{name} price forecast")
+    def test_legacy_storage_cleanup_preserves_regular_history_and_market(self):
+        regular={"2026-12-31":3.0}
+        other={"2026-12-31":4.0}
+        record={"fuel":"regular","origin":"2026-12-31","horizon":"7"}
+        saved={"history":{"regular":regular,"premium":other},"observed":{"regular":regular,"diesel":other},
+               "cached":{"day":"2026-12-31","prices":{"regular":{"current":3},"midgrade":{"current":3.5}}},
+               "forecast_ledger":{"regular:2026-12-31:7":record,"premium:2026-12-31:7":{"fuel":"premium"}},
+               "market":{"oil":{"2026-12-30":80}},"provider":"eia","advanced_checked":"2026-12-31"}
+        cleaned=regular_storage(saved)
+        self.assertEqual(cleaned["history"],{"regular":regular})
+        self.assertEqual(cleaned["observed"],{"regular":regular})
+        self.assertEqual(cleaned["cached"],{"day":"2026-12-31","prices":{"regular":{"current":3}}})
+        self.assertEqual(cleaned["forecast_ledger"],{"regular:2026-12-31:7":record})
+        self.assertEqual(cleaned["market"],saved["market"])
+        self.assertEqual(cleaned["provider"],saved["provider"])
+        self.assertEqual(cleaned["advanced_checked"],saved["advanced_checked"])
+        self.assertEqual(regular_storage(cleaned),cleaned)
+        self.assertIsNone(regular_storage({"cached":{"day":"2026-12-31","prices":{"premium":{"current":4}}}})["cached"])
+
+    def test_forecasts_ignore_legacy_grades_and_selections(self):
+        day="2026-12-31"
+        history={"regular":{day:3},"premium":{day:4}}
+        self.assertEqual(set(build_forecasts(history,{},day,{**DEFAULTS,"fuels":["premium"]})),{"regular"})
+        self.assertEqual(build_forecasts({"premium":{day:4}}, {},day,DEFAULTS),{})
+
+    def test_ledger_never_records_or_scores_other_grades(self):
+        from gas_price_forecast.learning import record_forecasts,evaluate_ledger
+        day="2026-12-31"
+        pred={"7":{"date":"2027-01-07","change":.15,"method":"provisional"}}
+        prep={"regular":pred,"premium":pred}
+        observed={"regular":{day:3},"premium":{day:4}}
+        ledger=record_forecasts({},prep,observed,day,"market",.05,day,"eia")
+        self.assertEqual(set(ledger),{"regular:2026-12-31:7"})
+        legacy={**ledger,"premium:2026-12-31:7":{**ledger["regular:2026-12-31:7"],"fuel":"premium","actual_change":.2}}
+        self.assertEqual(evaluate_ledger(legacy,"2027-01-07","eia","market",.05),{})
+        self.assertEqual(record_forecasts(legacy,{},observed,day,"market",.05,day,"eia"),ledger)
+
+
+class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_entry_migration_and_registry_cleanup(self):
+        from unittest.mock import Mock
+        home=types.ModuleType("homeassistant")
+        ha_const=types.ModuleType("homeassistant.const")
+        ha_const.Platform=types.SimpleNamespace(SENSOR="sensor",BUTTON="button")
+        helpers=types.ModuleType("homeassistant.helpers")
+        registry=types.SimpleNamespace(async_remove=Mock())
+        def row(key,domain="sensor",platform="gas_price_forecast"):
+            return types.SimpleNamespace(unique_id=f"entry_{key}",domain=domain,entity_id=f"{domain}.{key}",platform=platform)
+        old=[row("regular_price"),row("regular_change_7"),row("regular_alert_rising","binary_sensor"),
+             row("premium_price"),row("midgrade_alert_falling","binary_sensor"),row("diesel_price"),
+             row("action"),row("eia_test","button"),row("unrelated",platform="other")]
+        helpers.entity_registry=types.SimpleNamespace(async_get=lambda hass:registry,async_entries_for_config_entry=lambda r,k:old)
+        coordinator=types.ModuleType("gas_price_forecast.coordinator")
+        coordinator.GasCoordinator=Mock(return_value=types.SimpleNamespace(async_load=AsyncMock(),async_config_entry_first_refresh=AsyncMock()))
+        with patch.dict(sys.modules,{"homeassistant":home,"homeassistant.const":ha_const,"homeassistant.helpers":helpers,"gas_price_forecast.coordinator":coordinator}):
+            spec=importlib.util.spec_from_file_location("gas_price_forecast.integration_test",root/"custom_components/gas_price_forecast/__init__.py")
+            spec.submodule_search_locations=None
+            module=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            entry=types.SimpleNamespace(version=1,entry_id="entry",data={"state":"OH","fuels":["premium"],"provider":"fred"},options={"fuels":["diesel"],"threshold":.08},async_on_unload=Mock(),add_update_listener=Mock())
+            config_entries=types.SimpleNamespace(async_update_entry=Mock(),async_forward_entry_setups=AsyncMock())
+            hass=types.SimpleNamespace(config_entries=config_entries,data={})
+            self.assertTrue(await module.async_migrate_entry(hass,entry))
+            config_entries.async_update_entry.assert_called_once_with(entry,version=2,data={"state":"OH","provider":"fred"},options={"threshold":.08})
+            self.assertTrue(await module.async_setup_entry(hass,entry))
+            config_entries.async_forward_entry_setups.assert_awaited_once_with(entry,["sensor","button"])
+            self.assertEqual({c.args[0] for c in registry.async_remove.call_args_list},{"binary_sensor.regular_alert_rising","sensor.premium_price","binary_sensor.midgrade_alert_falling","sensor.diesel_price"})
+
 
 class StateDisplayTests(unittest.TestCase):
     def test_text_state_display_translations(self):
@@ -545,7 +610,12 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({e._attr_name:e.native_value for e in extras},{"Recommended Action":"Fill Up Now","Days Until Expected Increase":2,"Expected Price Increase":.18})
                 self.assertIn("entry_regular_confidence_7",{e._attr_unique_id for e in entities})
                 self.assertIn("entry_regular_expected_change",{e._attr_unique_id for e in entities})
+                expected={"entry_regular_price","entry_regular_expected_change","entry_action","entry_days_until_increase","entry_expected_increase","entry_source_status","entry_oil","entry_wholesale","entry_supply"}
+                expected.update(f"entry_regular_{kind}_7" for kind in ("trend","change","change_date","confidence","forecast"))
+                expected.update(f"entry_regular_price_{h}" for h in (1,3,7,14))
+                self.assertEqual({e._attr_unique_id for e in entities},expected)
                 self.assertEqual(len({e._attr_unique_id for e in entities}),len(entities))
+                self.assertEqual(next(e._attr_name for e in entities if e._attr_unique_id=="entry_regular_price"),"Gas price")
                 change_date=next(e for e in entities if e._attr_unique_id=="entry_regular_change_date_7")
                 self.assertEqual(change_date._attr_name,"Next significant change date")
                 self.assertTrue(change_date.available)

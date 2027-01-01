@@ -9,7 +9,7 @@ from homeassistant.helpers.storage import Store
 from .const import DOMAIN, DEFAULTS, ADVANCED_MARKET_KINDS, PADD
 from .sources import aaa, markets, error_message, probe_eia_api, advanced_markets, advanced_series
 from .forecast import shift
-from .engine import build_forecasts, active_market, refueling_recommendation
+from .engine import build_forecasts, active_market, refueling_recommendation, regular_storage
 from .learning import record_forecasts, evaluate_ledger
 
 _LOGGER=logging.getLogger(__name__)
@@ -44,15 +44,16 @@ class GasCoordinator(DataUpdateCoordinator):
             self.async_update_listeners()
 
     async def async_load(self):
-        saved=await self.store.async_load() or {}
+        previous=await self.store.async_load() or {}
+        saved=regular_storage(previous)
+        if previous and saved!=previous:
+            await self.store.async_save(saved)
         self.history=saved.get("history",{})
         self.cached=saved.get("cached")
         self.observed=saved.get("observed",{})
         self.forecast_ledger=saved.get("forecast_ledger",{})
         if self.cached and self.cached.get("day"):
-            for fuel,p in self.cached.get("prices",{}).items():
-                if "current" in p:
-                    self.observed.setdefault(fuel,{}).setdefault(self.cached["day"],p["current"])
+            self.observed.setdefault("regular",{}).setdefault(self.cached["day"],self.cached["prices"]["regular"]["current"])
         if saved.get("provider")==self.config["provider"]:
             self.market=saved.get("market",{})
             self.market_sources=saved.get("market_sources",{})
@@ -78,15 +79,14 @@ class GasCoordinator(DataUpdateCoordinator):
                 aaa_error="Selected area or valid observation missing"
             elif not self.cached or day>=self.cached["day"]:
                 self.cached={"day":day,"prices":prices}
-                for fuel,values in prices.items():
-                    series=self.history.setdefault(fuel,{})
-                    # AAA comparison values are approximate snapshots, not interpolated.
-                    for label,lag in (("yesterday",-1),("week_ago",-7)):
-                        if label in values:
-                            series.setdefault(shift(day,lag),values[label])
-                    if "current" in values:
-                        series[day]=values["current"]
-                        self.observed.setdefault(fuel,{})[day]=values["current"]
+                values=prices["regular"]
+                series=self.history.setdefault("regular",{})
+                # AAA comparison values are approximate snapshots, not interpolated.
+                for label,lag in (("yesterday",-1),("week_ago",-7)):
+                    if label in values:
+                        series.setdefault(shift(day,lag),values[label])
+                series[day]=values["current"]
+                self.observed.setdefault("regular",{})[day]=values["current"]
             else:
                 aaa_error="AAA returned an older publication"
         if not self.cached:
@@ -111,8 +111,8 @@ class GasCoordinator(DataUpdateCoordinator):
                 self.market_sources.update(extra["sources"])
             except Exception as exc:
                 self.advanced_errors={"advanced_market":error_message(exc)}
-        self.observed={fuel:{d:v for d,v in series.items() if cutoff<=d<=now} for fuel,series in self.observed.items()}
-        self.history={fuel:{d:v for d,v in series.items() if cutoff<=d<=now} for fuel,series in self.history.items()}
+        self.observed={"regular":{d:v for d,v in self.observed.get("regular",{}).items() if cutoff<=d<=now}}
+        self.history={"regular":{d:v for d,v in self.history.get("regular",{}).items() if cutoff<=d<=now}}
         self.market={kind:{d:v for d,v in series.items() if cutoff<=d<=now} for kind,series in self.market.items()}
         latest,active,states,mode=active_market(self.market,cfg,now,self.market_sources)
         if not cfg["forecast"]:
@@ -136,8 +136,7 @@ class GasCoordinator(DataUpdateCoordinator):
         if cfg["forecast"] and not local_stale:
             forecasts=await self.hass.async_add_executor_job(build_forecasts,self.history,active,day,cfg,mode,performance)
             self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,forecasts,self.observed,day,mode,cfg["threshold"],now,cfg["provider"])
-        action_fuel="regular" if "regular" in cfg["fuels"] else next(iter(cfg["fuels"]),None)
-        recommendation=refueling_recommendation(forecasts.get(action_fuel,{}),now)
+        recommendation=refueling_recommendation(forecasts.get("regular",{}),now)
         indicator_specs=advanced_series(PADD[cfg["state"]])
         advanced_observations={kind:{"date":max(self.market[kind]),"value":self.market[kind][max(self.market[kind])],
                                      "unit":indicator_specs[kind][1],"scope":"U.S." if kind=="gasoline_demand" else f"PADD {PADD[cfg['state']]}",
@@ -149,4 +148,4 @@ class GasCoordinator(DataUpdateCoordinator):
         await self.store.async_save({"history":self.history,"market":self.market,"cached":self.cached,"provider":cfg["provider"],"market_sources":self.market_sources,"observed":self.observed,"forecast_ledger":self.forecast_ledger,"advanced_checked":self.advanced_checked,"advanced_errors":self.advanced_errors})
         return {"day":day,"prices":self.cached["prices"],"forecasts":forecasts,"latest":latest,
                 "aaa_error":aaa_error,"market_error":self.market_error,"local_stale":local_stale,
-                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"history_days":{f:len(s) for f,s in self.history.items()},"performance":performance,"recommendation":recommendation,"recommendation_fuel":action_fuel,"advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}
+                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"history_days":{"regular":len(self.history.get("regular",{}))},"performance":performance,"recommendation":recommendation,"recommendation_fuel":"regular","advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}

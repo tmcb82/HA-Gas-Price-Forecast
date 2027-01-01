@@ -16,10 +16,9 @@
         }
       },
       "settings": {
-        "title": "Fuel and forecast settings",
-        "description": "Choose fuel grades and the market source.",
+        "title": "Forecast settings",
+        "description": "Choose your forecast options and market source.",
         "data": {
-          "fuels": "Fuel types",
           "forecast": "Enable forecasts",
           "provider": "Market data provider",
           "api_key": "Trading Economics API key (only if selected)",
@@ -33,7 +32,6 @@
           "advanced_market": "Use additional market indicators"
         },
         "data_description": {
-          "fuels": "Select one or more fuel grades.",
           "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
@@ -51,7 +49,6 @@
       "aaa_connection": "Unable to retrieve AAA price tables. Please try again.",
       "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
       "api_key_required": "A Trading Economics API key is required.",
-      "select_fuel": "Select at least one fuel type.",
       "fred_key_required": "A FRED API key is required."
     },
     "abort": {
@@ -63,7 +60,6 @@
       "init": {
         "title": "Gas Price Forecast settings",
         "data": {
-          "fuels": "Fuel types",
           "forecast": "Enable forecasts",
           "provider": "Market data provider",
           "api_key": "Trading Economics API key (only if selected)",
@@ -77,7 +73,6 @@
           "advanced_market": "Use additional market indicators"
         },
         "data_description": {
-          "fuels": "Select one or more fuel grades.",
           "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
@@ -95,7 +90,6 @@
       "aaa_connection": "Unable to retrieve AAA price tables. Please try again.",
       "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
       "api_key_required": "A Trading Economics API key is required.",
-      "select_fuel": "Select at least one fuel type.",
       "fred_key_required": "A FRED API key is required."
     }
   },

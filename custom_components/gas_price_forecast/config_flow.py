@@ -3,15 +3,14 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from .const import DOMAIN, DEFAULTS, FUELS, STATES
+from .const import DOMAIN, DEFAULTS, STATES
 from .sources import aaa, markets, SourceError
 
-def select(options, multiple=False):
-    return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],multiple=multiple,mode=selector.SelectSelectorMode.DROPDOWN))
+def select(options):
+    return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],mode=selector.SelectSelectorMode.DROPDOWN))
 
 def settings_schema(values):
     return vol.Schema({
-        vol.Required("fuels",default=values["fuels"]):select(FUELS,True),
         vol.Required("forecast",default=values["forecast"]):bool,
         vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free; optional API key)","fred":"FRED (free API key)","trading_economics":"Trading Economics (API subscription)"}),
         vol.Optional("api_key",default=values.get("api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
@@ -26,8 +25,6 @@ def settings_schema(values):
     })
 
 async def validate_settings(hass, state, data):
-    if not data["fuels"]:
-        return {"fuels":"select_fuel"}
     if data["forecast"] and data["provider"]=="fred" and not data.get("fred_api_key","").strip():
         return {"fred_api_key":"fred_key_required"}
     if data["forecast"] and data["provider"]=="trading_economics" and not data.get("api_key","").strip():
@@ -42,7 +39,7 @@ async def validate_settings(hass, state, data):
     return {}
 
 class GasPriceForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    VERSION=1
+    VERSION=2
     def __init__(self):
         self.state=None
         self.metro=None

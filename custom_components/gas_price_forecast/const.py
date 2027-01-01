@@ -1,10 +1,5 @@
 DOMAIN = "gas_price_forecast"
 STATEWIDE = "Statewide average"
-FUELS = {"regular": "Regular", "midgrade": "Midgrade", "premium": "Premium", "diesel": "Diesel"}
-def fuel_sensor_name(fuel, name):
-    """Keep grade prefixes only for non-regular fuel sensors."""
-    return name[:1].upper()+name[1:] if fuel == "regular" else f"{FUELS[fuel]} {name}"
-
 STATES = dict(zip(
     "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split(),
     "Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|District of Columbia|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming".split("|")
@@ -20,4 +15,4 @@ HORIZONS = (1, 3, 7, 14)
 ADVANCED_MARKET_KINDS = ("regional_price","refinery_utilization","gasoline_production","gasoline_demand")
 TREND_STATES = ("rising", "falling", "stable", "collecting_data")
 SOURCE_STATUS_STATES = ("initializing", "connected", "partial", "market_data_unavailable")
-DEFAULTS = {"fuels": ["regular"], "forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "advanced_market": True, "threshold": 0.05, "refresh_hours": 6}
+DEFAULTS = {"forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "advanced_market": True, "threshold": 0.05, "refresh_hours": 6}

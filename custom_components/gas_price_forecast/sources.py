@@ -15,13 +15,12 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/2.0.0 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.0.0 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
 FRED_SERIES = {"RWTC":"DCOILWTICO","EER_EPMRU_PF4_Y35NY_DPG":"DGASNYH"}
 LABELS = {"current avg": "current", "yesterday avg": "yesterday", "week ago avg": "week_ago", "month ago avg": "month_ago", "year ago avg": "year_ago"}
-FUEL_HEADERS = {"regular":"regular", "mid":"midgrade", "mid-grade":"midgrade", "midgrade":"midgrade", "premium":"premium", "diesel":"diesel"}
 
 class SourceError(Exception):
     """A source could not provide validated data."""
@@ -92,33 +91,29 @@ def parse_aaa(html):
     day = datetime.strptime(raw, "%m/%d/%Y" if len(raw.split("/")[-1]) == 4 else "%m/%d/%y").date().isoformat()
     output = {}
     for area, table in parser.tables:
-        header = {}
+        column = None
         prices = {}
         for row in table:
             if not row:
                 continue
-            candidate = {i: FUEL_HEADERS[v.lower()] for i, v in enumerate(row) if v.lower() in FUEL_HEADERS}
-            if candidate:
-                header = candidate
+            candidate = next((i for i,v in enumerate(row) if v.lower()=="regular"),None)
+            if candidate is not None:
+                column = candidate
                 continue
             label = LABELS.get(row[0].lower().rstrip("."))
-            if not label or not header:
+            if not label or column is None:
                 continue
-            for i, fuel in header.items():
-                value = number(row[i]) if i < len(row) else None
-                if value is not None and 0 < value < 30:
-                    prices.setdefault(fuel, {})[label] = value
-        if any("current" in v for v in prices.values()):
-            output.setdefault(area, prices)
+            value = number(row[column]) if column < len(row) else None
+            if value is not None and 0 < value < 30:
+                prices[label] = value
+        if "current" in prices:
+            output.setdefault(area, {"regular":prices})
         elif area in output:
             for row in table:
-                if len(row) < 4:
-                    continue
-                fuel = {"regular unleaded":"regular","diesel":"diesel"}.get(row[0].lower())
-                if fuel in output[area]:
+                if len(row) >= 4 and row[0].lower()=="regular unleaded":
                     value = number(row[-2])
                     if value and 0 < value < 30:
-                        output[area][fuel].update(record_high=value, record_date=row[-1])
+                        output[area]["regular"].update(record_high=value, record_date=row[-1])
     if STATEWIDE not in output:
         raise SourceError("AAA state price table missing")
     return day, output

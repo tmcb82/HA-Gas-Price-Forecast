@@ -23,7 +23,7 @@ def difference(series, day, lag, max_age=3):
 def clip(x, low, high):
     return max(low, min(high,x))
 
-def features(local, market, day, provider, cycle=True, profile=None):
+def features(local, market, day, provider, profile=None):
     # Conservative availability lags prevent same-day/future observations entering training.
     mday = shift(day, -3 if provider in ("eia","fred") else -1)
     oil, gas, supply = (market.get(k,{}) for k in ("oil","wholesale","supply"))
@@ -56,13 +56,12 @@ def features(local, market, day, provider, cycle=True, profile=None):
         holidays.extend([may-timedelta(days=may.weekday()),sept+timedelta(days=(-sept.weekday())%7),nov+timedelta(days=(3-nov.weekday())%7+21),date(y,1,1)])
     holiday=min(abs((d-h).days) for h in holidays)<=3
     last_jump=next((n for n in range(21) if (difference(local,shift(day,-n),1,0) or 0)>=.08),None)
-    profile=profile if cycle else None
     cyc_prob=cycle_probability(profile,3)
     return [clip((v or 0)*5,-4,4) for v in retail]+[clip((v or 0)/10,-4,4) for v in oil_d]+[clip((v or 0)*5,-4,4) for v in wholesale]+[
         clip((stocks or 0)/5000,-4,4),sin(2*pi*d.weekday()/7),cos(2*pi*d.weekday()/7),
         sin(2*pi*d.timetuple().tm_yday/365.25),cos(2*pi*d.timetuple().tm_yday/365.25),
-        min(last_jump,21)/21 if last_jump is not None and cycle else 0,
-        float(last_jump is not None and cycle),
+        min(last_jump,21)/21 if last_jump is not None else 0,
+        float(last_jump is not None),
         float(holiday),clip((regional_d or 0)*5,-4,4),clip((util_d or 0)/5,-4,4),
         clip((prod_d or 0)/300,-4,4),clip((demand_d or 0)/1000,-4,4),
         *[clip((v or 0)*2,-4,4) for v in spreads],
@@ -119,12 +118,12 @@ def quantile(values, q):
     lo=int(index)
     return values[lo]+(values[min(lo+1,len(values)-1)]-values[lo])*(index-lo)
 
-def forecast(local, market, day, provider, threshold, fuel="regular", force_provisional=False, live=None):
+def forecast(local, market, day, provider, threshold, force_provisional=False, live=None):
     current=local[day]
     dates=sorted(d for d in local if shift(day,-400)<=d<=day)
     # All profile and feature calculations are origin-limited. Never train on future observations.
-    profiles={d:cycle_profile(local,d,threshold) if fuel!="diesel" else None for d in dates}
-    xs={d:features(local,market,d,provider,fuel!="diesel",profiles[d]) for d in dates}
+    profiles={d:cycle_profile(local,d,threshold) for d in dates}
+    xs={d:features(local,market,d,provider,profiles[d]) for d in dates}
     output={}
     def candidates(origin,h,coef=None):
         result={"persistence":0.0,"momentum":heuristic(local,market,origin,h,provider)}
