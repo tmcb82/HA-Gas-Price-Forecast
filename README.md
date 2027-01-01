@@ -217,6 +217,7 @@ Start with the **Data source status** sensor under **Developer Tools → States*
 | Collecting data | Leave the integration installed so it can accumulate real daily price observations and completed forecast outcomes. |
 | Unknown forecast value | The value cannot be determined for a reason other than insufficient history, or no applicable event is predicted. Check the forecast attributes. |
 | AI agent is not listed | Verify a supported AI Task or conversation entity has web search enabled, supports the required service, and has no Home Assistant control tools configured. |
+| AI news reports an invalid AI response | Check `ai_news` / `ai_news_by_fuel` for the sanitized error detail. The AI agent may have returned incomplete JSON, no live-search confirmation, or a malformed provider response. The normal forecast remains active; the next scheduled daily attempt uses a fresh response. No extra AI request is made on reload. |
 | AI does not change the forecast yet | This is expected during comparison-only learning or when the evidence fails validation. The integration continues using the statistical forecast. |
 | Database size is increasing | This is expected as the integration retains historical observations and learning records independently of Recorder. |
 

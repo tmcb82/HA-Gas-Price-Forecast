@@ -17,7 +17,7 @@ if "gas_price_forecast" not in sys.modules:
     sys.modules[package.__name__]=package
 
 from gas_price_forecast.ai import (EASTERN, scheduled_at, next_run, parse_research,
-    signals, learn_weights, overlay, daily_assistance, discover_agents, research)
+    signals, learn_weights, overlay, daily_assistance, discover_agents, research, AIReportFormatError)
 from gas_price_forecast.database import HistoryDatabase, _SCHEMA, _AI_SCHEMA
 from gas_price_forecast.const import DEFAULTS
 
@@ -93,6 +93,31 @@ class AIForecastTests(unittest.TestCase):
         self.assertEqual(len(parse_research(single,DAY)["events"]),1)
         with self.assertRaises(ValueError):
             parse_research({"search_performed":False,"events":[]},DAY)
+
+    def test_parse_valid_report_with_provider_wrappers(self):
+        expected=parse_research(report(title='A "quoted" outage {update}'),DAY)
+        encoded=json.dumps(report(title='A "quoted" outage {update}'))
+        for text in (encoded,"\ufeff"+encoded,"```JSON\n"+encoded+"\n```",
+                     "Here is the report:\n```json\n"+encoded+"\n```\nSources checked.",
+                     "Research complete.\n"+encoded+"\nEnd of report."):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(parse_research(text,DAY),expected)
+        unsafe=report(sources=[{"url":"https://eia.gov.evil.example/article","published":DAY}])
+        self.assertEqual(parse_research("Here is the report:\n"+json.dumps(unsafe),DAY)["status"],"no_evidence")
+
+    def test_reject_incomplete_or_ambiguous_json_and_missing_live_search(self):
+        encoded=json.dumps(report())
+        for raw in (None, [], "", "Search unavailable", "Here is the report: "+encoded[:-1],
+                    encoded+"\n"+encoded, encoded+"\n{", '{"events":'+encoded,
+                    "["+encoded+"]", "[ "+encoded+" ] trailing prose",
+                    'x'*24001, '{"search_performed":true,"events":['+'['*1200):
+            with self.subTest(raw=str(raw)[:60]):
+                with self.assertRaises(AIReportFormatError):
+                    parse_research(raw,DAY)
+        for raw in ({"search_performed":False,"events":[]},{"search_performed":"true","events":[]},
+                    {"events":[]}):
+            with self.assertRaisesRegex(AIReportFormatError,"live web search"):
+                parse_research("Report: "+json.dumps(raw),DAY)
 
     def test_signals_bounded_by_horizon_age_and_scope(self):
         data={**parse_research(report(),DAY),"day":DAY}
@@ -300,6 +325,45 @@ class DailyAnalysisTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(forecast,BASE)
             self.assertEqual(info["status"],"agent_unavailable")
 
+    async def test_invalid_report_keeps_base_and_recovers_next_day(self):
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        self.hass.services=types.SimpleNamespace(async_call=AsyncMock(return_value={"data":"Incomplete AI response"}))
+        with patch("gas_price_forecast.ai.discover_agents",return_value={AGENT:{"available":True,"provider":"OpenAI"}}):
+            forecast,info=await self.call(after)
+            self.assertEqual(forecast,BASE)
+            self.assertEqual(info["status"],"analysis_failed")
+            self.assertEqual(info["analysis"]["error"],"Invalid AI report")
+            self.assertIn("complete JSON report",info["analysis"]["error_detail"])
+            await self.call(after,db=HistoryDatabase(self.path))
+            self.hass.services.async_call.assert_awaited_once()
+            self.hass.services.async_call.return_value={"data":"Here is the report: "+json.dumps(report())}
+            _,info=await self.call(after+timedelta(days=1))
+            self.assertEqual(info["analysis"]["status"],"complete")
+            self.assertEqual(self.hass.services.async_call.await_count,2)
+
+    async def test_legacy_json_failure_is_explained_without_retry_or_database_rewrite(self):
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        self.db.claim_ai("columbus",DAY,AGENT)
+        self.db.complete_ai("columbus",DAY,AGENT,{"status":"failed","error":"JSONDecodeError"})
+        with patch("gas_price_forecast.ai.discover_agents",return_value={AGENT:{"available":True,"provider":"OpenAI"}}),patch("gas_price_forecast.ai.research",new=AsyncMock()) as ask:
+            forecast,info=await self.call(after)
+            self.assertEqual(forecast,BASE)
+            self.assertEqual(info["analysis"]["error"],"Invalid AI response")
+            self.assertIn("next scheduled attempt",info["analysis"]["error_detail"])
+            ask.assert_not_awaited()
+        self.assertEqual(self.db.latest_ai("columbus",DAY)["error"],"JSONDecodeError")
+
+    async def test_provider_json_decode_failure_is_distinguished(self):
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        self.hass.services=types.SimpleNamespace(async_call=AsyncMock(side_effect=json.JSONDecodeError("Provider error","private content",0)))
+        with patch("gas_price_forecast.ai.discover_agents",return_value={AGENT:{"available":True,"provider":"OpenAI"}}):
+            forecast,info=await self.call(after)
+            self.assertEqual(forecast,BASE)
+            self.assertEqual(info["analysis"]["error"],"Invalid AI provider response")
+            self.assertNotIn("private content",str(info))
+            await self.call(after)
+            self.hass.services.async_call.assert_awaited_once()
+
     async def test_changed_agent_permissions_prevent_dispatch(self):
         after=datetime(2027,1,1,18,tzinfo=timezone.utc)
         eligible={AGENT:{"available":True,"provider":"OpenAI"}}
@@ -352,6 +416,16 @@ class DailyAnalysisTests(unittest.IsolatedAsyncioTestCase):
         args,kwargs=hass.services.async_call.await_args
         self.assertEqual(args[:2],("conversation","process"))
         self.assertEqual(args[2]["agent_id"],"conversation.gemini")
+
+    async def test_service_accepts_native_object_and_wrapped_text(self):
+        hass=types.SimpleNamespace(services=types.SimpleNamespace(async_call=AsyncMock(return_value={"data":report()})))
+        self.assertEqual((await research(hass,AGENT,CFG,DAY))["status"],"complete")
+        hass.services.async_call.return_value={"response":{"speech":{"plain":{"speech":"Market analysis:\n"+json.dumps(report())}}}}
+        self.assertEqual((await research(hass,"conversation.gemini",CFG,DAY))["status"],"complete")
+        for invalid in (None, {"response":None}, {"response":{"speech":{"plain":None}}}):
+            hass.services.async_call.return_value=invalid
+            with self.assertRaises(AIReportFormatError):
+                await research(hass,"conversation.gemini",CFG,DAY)
 
 if __name__=="__main__":
     unittest.main()
