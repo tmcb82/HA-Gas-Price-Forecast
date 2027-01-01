@@ -1,12 +1,12 @@
 # Gas Price Forecast
 
-**A Home Assistant integration for monitoring regular-grade gasoline prices and forecasting potential price increases and decreases across the United States.**
+**A Home Assistant integration for monitoring regular, mid-grade, premium and diesel fuel prices and forecasting potential price increases and decreases across the United States.**
 
-Gas Price Forecast brings AAA's average gasoline prices for your state or metropolitan area into Home Assistant. It analyzes local price history, crude oil prices, wholesale gasoline prices and other fuel-market indicators to estimate how retail gasoline prices may change over the next 1, 3, 7 or 14 days.
+Gas Price Forecast brings AAA's average fuel prices for your state or metropolitan area into Home Assistant. It analyzes local price history, crude oil prices, wholesale gasoline prices and other fuel-market indicators to estimate how retail fuel prices may change over the next 1, 3, 7 or 14 days.
 
 The integration provides price forecasts, refueling recommendations and historical tracking through native Home Assistant entities. You can use those entities in your own dashboards, notifications and automations.
 
-**Only regular unleaded gasoline is supported.** Midgrade, premium and diesel are not tracked or forecasted. No custom dashboard card or YAML configuration is required.
+**Choose your fuel grades:** Regular unleaded, Mid-Grade, Premium (High-Grade) and Diesel. Select any combination during setup or change it later under Configure. Each selected fuel has its own retail price, forecasts, confidence and learning history. Regular is selected by default. No custom dashboard card or YAML configuration is required.
 
 ## Installation
 
@@ -46,7 +46,7 @@ The integration provides price forecasts, refueling recommendations and historic
 
 1. Select your U.S. state or Washington, DC.
 2. Choose an available AAA metropolitan area or the statewide average.
-3. Choose whether to enable forecasting and select a market data provider.
+3. Select one or more fuel grades, choose whether to enable forecasting, and select a market data provider.
 4. Enter any required API credentials and adjust the optional settings.
 5. Complete setup. Home Assistant creates the applicable sensors automatically.
 
@@ -56,14 +56,15 @@ Add another integration instance to monitor a different location. Change an exis
 
 | Setting | Default | Description |
 | --- | --- | --- |
+| Fuel grades | Regular | Select any combination of Regular, Mid-Grade, Premium (High-Grade) and Diesel. |
 | Enable forecasts | On | Enable price predictions, market monitoring and refueling guidance. Turn off for AAA price monitoring only. |
 | Market data provider | EIA | Choose EIA, FRED or Trading Economics. |
 | EIA API key | Optional | Use a free registered EIA key for authenticated data requests. |
 | EIA API request format | Native v2 | Choose the recommended v2 data API or legacy v2 series-ID adapter. |
 | FRED API key | Blank | Required when FRED is the selected forecast provider; can also support spot-price fallbacks. |
 | Trading Economics API key | Blank | Required for the Trading Economics provider; subscription must include the necessary historical market data. |
-| Include wholesale gasoline prices | On | Include wholesale gasoline prices in forecasts and expose the market sensor. |
-| Include regional gasoline stocks | On | Include EIA regional inventory data and expose the inventory sensor. |
+| Include wholesale fuel prices | On | Include gasoline and/or ultra-low-sulfur diesel wholesale benchmarks according to the selected fuels. |
+| Include regional fuel inventories | On | Include EIA gasoline stocks for gasoline grades and distillate stocks for diesel. |
 | Use additional market indicators | On | Include available regional retail prices, refinery activity, production and national demand indicators. |
 | Minimum significant price change | $0.05/gal | Threshold used to identify a meaningful price change; adjustable from $0.01 to $0.50/gal. |
 | Refresh interval | 6 hours | Adjustable from 3 to 24 hours. Missing or stale core market data is retried hourly. |
@@ -75,23 +76,25 @@ Register for a free [EIA API key](https://www.eia.gov/opendata/register.php) or 
 
 ## What it does
 
-The integration combines current retail gasoline prices with historical observations and market conditions. Its statistical forecasting system evaluates multiple approaches, including price persistence, momentum, recurring local price cycles and regularized regression.
+The integration combines current retail fuel prices with historical observations and market conditions. Its statistical forecasting system evaluates multiple approaches, including price persistence, momentum, recurring local price cycles and regularized regression.
 
 It considers:
 
-- Recent movements in the local retail gasoline price.
-- Crude oil and wholesale gasoline price changes.
-- Regional gasoline inventories and available supplemental market indicators.
+- Recent movements in each selected local retail fuel price.
+- Crude oil and the appropriate wholesale gasoline or diesel price changes.
+- Regional gasoline or distillate inventories and applicable supplemental market indicators.
 - Market-to-retail price spreads, seasonal patterns, weekdays and holidays.
 - Historical price cycles and the performance of completed forecasts.
 
 Forecast models are evaluated chronologically against actual observations and compared with a no-change baseline. As enough validated outcomes accumulate, the integration can adapt its model weights and estimate confidence from historical performance.
 
+Each grade uses the same statistical forecasting methods, but trains and validates independently using its own actual prices. Gasoline grades share gasoline market indicators; diesel uses ultra-low-sulfur diesel wholesale prices and regional distillate stocks, together with crude oil and available refinery-utilization data. Gasoline-specific retail, production and demand indicators are not used for diesel.
+
 The first forecasts may be provisional while local history is being collected. Market conditions and retail prices can change unexpectedly; forecasts estimate regional averages, not the price at a particular gas station or a guaranteed future change date. Numeric confidence is shown only when appropriate validation data is available.
 
 ## Features
 
-- **Local price monitoring:** Track regular gasoline averages for any supported U.S. state, Washington, DC, or an AAA metropolitan area.
+- **Local price monitoring:** Track selected fuel-grade averages for any supported U.S. state, Washington, DC, or an AAA metropolitan area.
 - **Historical comparisons:** See the current price alongside yesterday, last week, last month and last year's averages, when published by AAA.
 - **Price forecasts:** View estimated prices over 1-, 3-, 7- and 14-day horizons.
 - **Expected changes:** Detect projected increases or decreases, estimate their size and identify the earliest significant modeled change.
@@ -99,7 +102,7 @@ The first forecasts may be provisional while local history is being collected. M
 - **Adaptive learning:** Compare previous forecasts with actual observed prices and improve model selection as evidence accumulates.
 - **AI-assisted research:** Optionally evaluate timely energy-market news through an eligible OpenAI, Google Gemini or Anthropic Claude agent.
 - **Market-source fallbacks:** Continue with provisional forecasts from available market or local retail data when a core market source is unavailable.
-- **Independent history:** Archive daily gasoline observations and forecast learning data in a dedicated SQLite database outside Home Assistant Recorder.
+- **Independent history:** Archive daily fuel-grade observations and forecast learning data in a dedicated SQLite database outside Home Assistant Recorder.
 - **Native Home Assistant entities:** Use sensor states and attributes in dashboards, automations and notifications, without a dedicated card.
 - **Multiple locations:** Monitor separate states or metropolitan areas within a single Home Assistant installation.
 
@@ -107,7 +110,7 @@ The first forecasts may be provisional while local history is being collected. M
 
 | Entity | Description |
 | --- | --- |
-| Gas price | Current AAA average regular gasoline price in USD/gal. Historical price comparisons and dates are available as attributes. |
+| Gas price | Current AAA average price for the selected fuel in USD/gal. Historical price comparisons and dates are available as attributes. |
 | Price forecast | Seven-day price estimate, with all four forecast horizons available in its attributes. |
 | 1-day price forecast | Estimated price in one day. |
 | 3-day price forecast | Estimated price in three days. |
@@ -124,17 +127,19 @@ The first forecasts may be provisional while local history is being collected. M
 | Crude oil price | Crude oil benchmark in USD/barrel. |
 | Wholesale gasoline price | Optional wholesale gasoline benchmark in USD/gal. |
 | Regional gasoline stocks | Optional regional EIA gasoline inventories in thousands of barrels. |
+| Wholesale diesel price | Optional New York Harbor ultra-low-sulfur diesel benchmark in USD/gal. |
+| Regional distillate stocks | Optional regional EIA distillate fuel oil inventories in thousands of barrels. |
 | Data source status | Market connectivity, source errors, observation dates, forecast mode and additional market indicators. |
 | Database size | Total shared SQLite database size, including associated SQLite files. |
 | Test EIA connection | Diagnostic button that tests the configured EIA API connection from Home Assistant. |
 
-With forecasting disabled, only Gas price and Database size are created. With forecasting enabled, the wholesale and inventory sensors depend on their corresponding settings. Additional model details, validation results, forecast intervals, AI results and supporting data appear as attributes rather than separate entities.
+Each selected grade gets its own retail price sensor and the same 13 forecasting and recommendation sensors when forecasting is enabled. Existing regular-grade entity names and IDs are unchanged; additional grades use Mid-Grade, Premium or Diesel prefixes (for example, Premium Expected Change or Diesel Recommended Action). Crude oil, diagnostics and the appropriate wholesale and inventory sensors are shared, rather than duplicated for every grade. With forecasting disabled, only selected retail price sensors and Database size are created; existing disabled forecast entity registry IDs are retained for when forecasting is re-enabled. The wholesale and inventory sensors depend on the selected grades and their corresponding settings. Additional model details, validation results, forecast intervals, AI results and supporting data appear as attributes rather than separate entities.
 
 Refueling recommendations of Fill Up Now or Wait require a validated forecast within three days with at least 55% directional confidence. They are informational estimates, not guarantees.
 
 ### Optional AI-assisted predictions
 
-AI assistance is disabled by default. It supplements, but does not replace, the local statistical model by researching recent events such as refinery outages, crude oil supply disruptions, severe weather and unusual gasoline demand.
+AI assistance is disabled by default. It supplements, but does not replace, the local statistical model by researching recent events such as refinery outages, crude oil supply disruptions, severe weather and unusual gasoline or diesel demand.
 
 Supported Home Assistant providers:
 
@@ -152,9 +157,9 @@ A standalone AI website or subscription is not enough; a compatible Home Assista
 
 The default analysis time is **12:30 PM Eastern**. There is at most one claimed AI research attempt per configured location per Eastern calendar day, including failed or interrupted requests, to avoid duplicate charges. If a scheduled time is missed, the integration can catch up on the next refresh that day.
 
-AI news signals initially run in comparison-only mode. Each forecast horizon needs at least 12 meaningful paired outcomes, with consistent improvement of at least 5% in mean absolute error across training and validation comparisons and no reduction in directional accuracy, before AI can influence the published forecast. The applied adjustment is limited to $0.05/gal. Adjusted forecasts remain provisional until separately calibrated.
+AI research is shared across the selected fuels, with events screened for gasoline or diesel relevance. AI news signals initially run in comparison-only mode. Each fuel and forecast horizon needs at least 12 meaningful paired outcomes, with consistent improvement of at least 5% in mean absolute error across training and validation comparisons and no reduction in directional accuracy, before AI can influence the published forecast. The applied adjustment is limited to $0.05/gal. Adjusted forecasts remain provisional until separately calibrated.
 
-Only the selected metro, state, petroleum region and date are supplied by Gas Price Forecast. The provider's own search and location settings still apply. AI-reported citations and dates are screened, not independently verified; news can be inaccurate. Failed or unsuitable AI responses fall back to the statistical forecast. Agents with Home Assistant control tools configured are rejected.
+Only the selected fuel products, metro, state, petroleum region and date are supplied by Gas Price Forecast. The provider's own search and location settings still apply. AI-reported citations and dates are screened, not independently verified; news can be inaccurate. Failed or unsuitable AI responses fall back to the statistical forecast. Agents with Home Assistant control tools configured are rejected.
 
 ### Historical data and learning
 
@@ -168,14 +173,14 @@ This database is independent of Home Assistant Recorder, so Recorder's retention
 
 | Archived information | Retention |
 | --- | --- |
-| Regular gasoline price observations and daily price changes | Indefinite |
+| Selected fuel-grade price observations and daily price changes | Indefinite |
 | Issued forecasts, model details and completed forecast outcomes | Indefinite |
 | AI research and paired forecast-learning outcomes | Indefinite |
 | Market and supplemental indicator observations | Five years |
 
 Forecast calculations use a bounded working history of up to 450 days; the entire archive is not loaded for prediction. Missing observations are not interpolated as actual prices. The **Database size** diagnostic sensor reports the total size shared by all configured locations.
 
-Historical data survives ordinary restarts, reloads and HACS updates. Existing supported history is migrated automatically from older integration storage formats.
+Historical data survives ordinary restarts, reloads and HACS updates. The SQLite schema upgrade automatically preserves existing regular-grade price, forecast and AI-learning records. Deselected grades stop updating and their entities are removed, but their archived history is retained so it can be reused if the grade is selected again. Data deleted by earlier regular-only versions cannot be recovered from the current database.
 
 **Removing a location:** Deleting a configured integration entry removes its saved records. Removing the last location also deletes the integration's database and associated files. Remove entries through Home Assistant before uninstalling the code through HACS. Home Assistant Recorder history and existing backups are not purged.
 
@@ -190,7 +195,7 @@ Start with the **Data source status** sensor under **Developer Tools → States*
 - `retail_date` and `retail_warning` — latest AAA publication and retail-source issues.
 - `market_states` and `market_errors` — status and sanitized errors for each enabled market source.
 - `market_sources` and `market_observations` — active data sources and observation dates.
-- `forecast_mode` — how the available data is being used.
+- `forecast_mode` and `forecast_modes` — overall and per-fuel modes indicating how available data is being used.
 - `eia_connection_test` — result of the diagnostic button, when used.
 - `history_storage` and `ai_news` — archived record counts and optional AI analysis status.
 
@@ -199,7 +204,7 @@ Start with the **Data source status** sensor under **Developer Tools → States*
 | Symptom | What to check |
 | --- | --- |
 | Integration does not appear after installing | Verify the HACS repository type is Integration, confirm the files were downloaded, and restart Home Assistant. |
-| AAA gas price is unavailable | Check internet access, the configured location and AAA publication date. Retail observations more than one day old are considered stale. |
+| AAA fuel price is unavailable | Check internet access, the configured location and AAA publication date. Retail observations more than one day old are considered stale. If AAA does not publish a selected grade for an area, that grade is unavailable without blocking the others. |
 | Market data unavailable / `market_data_unavailable` | Read `market_errors`. AAA may still work independently; a local-only forecast can remain available. |
 | EIA HTTP 403 | Use the **Test EIA connection** button. Confirm the registered key and native v2 request format. An HTML denial page is not proof that the key is invalid; the request may be blocked upstream. |
 | FRED timeouts or unavailable market sources | Check Home Assistant's network access, DNS and provider status. If EIA spot prices are denied, try the FRED provider with a valid free key. Regional inventory is independently sourced from EIA and can be disabled if unavailable. |
@@ -215,8 +220,8 @@ Start with the **Data source status** sensor under **Developer Tools → States*
 | Mode | Meaning |
 | --- | --- |
 | `market` | Fresh crude oil data is available to the forecast model. |
-| `partial_market` | Wholesale gasoline data is available, but crude oil data is missing or stale. Forecasts are provisional. |
-| `local_only` | Core market data is missing or stale. Forecasts use local history and any applicable supplemental indicators and remain provisional. |
+| `partial_market` | The fuel's wholesale benchmark is available, but crude oil data is missing or stale. Forecasts are provisional. |
+| `local_only` | The fuel's core market data is missing or stale. Forecasts use local history and any applicable supplemental indicators and remain provisional. |
 
 Review Home Assistant system logs for additional details. Report reproducible problems at the [GitHub issue tracker](https://github.com/tmcb82/HA-Gas-Price-Forecast/issues), including the integration version, Home Assistant version, affected entity and sanitized diagnostic attributes. Do not include API keys or other credentials.
 
@@ -224,27 +229,29 @@ Review Home Assistant system logs for additional details. Report reproducible pr
 
 Download updates through HACS and restart Home Assistant. **Do not remove an existing integration entry to update it**, because removal deletes that location's archived history.
 
-When upgrading from version 2.x, the integration retains regular-grade entity IDs, settings and supported saved forecasts; obsolete other-grade entities and integration-managed history are removed during setup. Home Assistant Recorder history is not purged. Back up your Home Assistant configuration before upgrading, especially if you intend to roll back to a previous database schema.
+Version 3.3.0 restores multi-fuel tracking. Existing installations keep their current regular-grade selection; open Configure to add other grades. Regular-grade entity IDs, settings and supported saved forecasts remain unchanged. The database migrates automatically to fuel-specific records. Home Assistant Recorder history is not purged. Back up your Home Assistant configuration before upgrading; an older integration version cannot open the new database schema.
 
 ## Data sources
 
 | Source | Information used | Access |
 | --- | --- | --- |
-| [AAA Gas Prices](https://gasprices.aaa.com/) | Statewide and metropolitan regular gasoline averages, price publication dates and historical comparisons. | Public website; no API key. |
-| [U.S. Energy Information Administration (EIA)](https://www.eia.gov/) | WTI crude oil spot prices, New York Harbor regular gasoline spot prices, regional gasoline inventories, refinery utilization, gasoline production and national gasoline product supplied. | Default provider; free public data and an optional registered API key. |
-| [Federal Reserve Economic Data (FRED)](https://fred.stlouisfed.org/) | EIA crude oil and gasoline spot-price series, plus regional regular gasoline retail prices. | Free registered API key for the selected FRED provider; supported public CSV fallbacks. |
-| [Trading Economics](https://tradingeconomics.com/commodity/crude-oil) | Historical crude oil and optional gasoline commodity benchmarks. | Optional alternative provider; valid API subscription required. |
+| [AAA Gas Prices](https://gasprices.aaa.com/) | Statewide and metropolitan regular, mid-grade, premium and diesel averages, publication dates and historical comparisons. | Public website; no API key. |
+| [U.S. Energy Information Administration (EIA)](https://www.eia.gov/) | WTI crude oil spot prices, New York Harbor regular gasoline and ultra-low-sulfur diesel spot prices, regional gasoline and distillate inventories, refinery utilization, gasoline production and national gasoline product supplied. | Default provider; free public data and an optional registered API key. |
+| [Federal Reserve Economic Data (FRED)](https://fred.stlouisfed.org/) | EIA crude oil, gasoline and diesel spot-price series, plus regional regular gasoline retail prices. | Free registered API key for the selected FRED provider; supported public CSV fallbacks. |
+| [Trading Economics](https://tradingeconomics.com/commodity/crude-oil) | Historical crude oil and optional gasoline commodity benchmarks. Diesel wholesale and distillate inventory data continue to use EIA/FRED as applicable. | Optional alternative provider; valid API subscription required. |
 
 Reference series and endpoints:
 
 - [EIA WTI crude oil](https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=RWTC&f=D) and [FRED DCOILWTICO](https://fred.stlouisfed.org/series/DCOILWTICO).
 - [EIA New York Harbor regular gasoline](https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=EER_EPMRU_PF4_Y35NY_DPG&f=D) and [FRED DGASNYH](https://fred.stlouisfed.org/series/DGASNYH).
+- [EIA New York Harbor ultra-low-sulfur diesel](https://www.eia.gov/dnav/pet/hist/eer_epd2dxl0_pf4_y35ny_dpgD.htm) and [FRED DDFUELNYH](https://fred.stlouisfed.org/series/DDFUELNYH).
+- [EIA regional distillate inventories (Midwest example)](https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=WDISTP21&f=W).
 - [EIA regional gasoline inventories (Midwest example)](https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=WGTSTP21&f=W).
 - [EIA Weekly Petroleum Status Report, Table 2](https://ir.eia.gov/wpsr/psw02.2.csv).
 - [FRED regional regular gasoline prices (Midwest example)](https://fred.stlouisfed.org/series/GASREGMWW).
 - [Trading Economics historical market API](https://docs.tradingeconomics.com/markets/historical/).
 
-Regional data uses EIA Petroleum Administration for Defense Districts (PADDs), rather than individual metropolitan areas. National gasoline product supplied serves as a demand proxy. EIA and FRED spot-price observations may serve as fallbacks for one another, but Trading Economics benchmarks are not automatically substituted for EIA spot prices. AAA and market data follow their own publication schedules, so more frequent polling does not necessarily provide newer data.
+Regional data uses EIA Petroleum Administration for Defense Districts (PADDs), rather than individual metropolitan areas. National gasoline product supplied serves as a demand proxy. EIA and FRED spot-price observations, including diesel, may serve as fallbacks for one another, but Trading Economics benchmarks are not automatically substituted for EIA spot prices. AAA and market data follow their own publication schedules, so more frequent polling does not necessarily provide newer data.
 
 Source connections use HTTPS, bounded response sizes and restricted redirects. Credential-bearing API requests do not follow redirects. API credentials are stored by Home Assistant's config-entry system, not in the integration's historical database or sensor attributes. Protect your Home Assistant configuration and backups accordingly.
 

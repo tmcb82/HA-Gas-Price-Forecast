@@ -11,8 +11,20 @@ PADD = {state: region for region, states in {
     4: "CO ID MT UT WY",
     5: "AK AZ CA HI NV OR WA",
 }.items() for state in states.split()}
+FUELS = {"regular":"Regular","midgrade":"Mid-Grade","premium":"Premium","diesel":"Diesel"}
+GASOLINE_FUELS = ("regular","midgrade","premium")
+
+
+def selected_fuels(config):
+    """Canonical, stable order; old configuration entries default to regular."""
+    values=config.get("fuels",["regular"])
+    if not isinstance(values,(list,tuple,set)):
+        return ("regular",)
+    return tuple(fuel for fuel in FUELS if fuel in values) or ("regular",)
+
+
 HORIZONS = (1, 3, 7, 14)
 ADVANCED_MARKET_KINDS = ("regional_price","refinery_utilization","gasoline_production","gasoline_demand")
 TREND_STATES = ("rising", "falling", "stable", "collecting_data")
 SOURCE_STATUS_STATES = ("initializing", "connected", "partial", "market_data_unavailable")
-DEFAULTS = {"forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "advanced_market": True, "threshold": 0.05, "refresh_hours": 6, "ai_enabled": False, "ai_agent": "none", "ai_time": "12:30:00"}
+DEFAULTS = {"fuels": ["regular"], "forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "advanced_market": True, "threshold": 0.05, "refresh_hours": 6, "ai_enabled": False, "ai_agent": "none", "ai_time": "12:30:00"}

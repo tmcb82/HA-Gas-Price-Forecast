@@ -18,7 +18,7 @@ from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekl
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,TREND_STATES,SOURCE_STATUS_STATES
 from gas_price_forecast.sources import parse_fred,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
-from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation,regular_storage,ForecastCache,merge_market_observations
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation,fuel_storage,ForecastCache,market_for_fuel,fuel_modes,merge_market_observations
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -26,8 +26,8 @@ class SourcesTest(unittest.TestCase):
         day,areas=parse_aaa('<p>Price as of 12/31/26</p>'+table+'<h3 data-title>Columbus</h3>'+table)
         self.assertEqual(day,"2026-12-31")
         self.assertEqual(areas["Columbus"]["regular"]["current"],2.94)
-        self.assertEqual(set(areas["Statewide average"]),{"regular"})
-        self.assertEqual(set(areas["Columbus"]),{"regular"})
+        self.assertEqual(set(areas["Statewide average"]),{"regular","midgrade"})
+        self.assertEqual(set(areas["Columbus"]),{"regular","midgrade"})
     def test_aaa_rejects_missing_date(self):
         with self.assertRaises(SourceError):parse_aaa('<html></html>')
     def test_eia_daily(self):
@@ -397,49 +397,86 @@ class PerformanceRegressionTests(unittest.TestCase):
         self.assertNotIn("ridge",choose_weights(rows))
 
 
-class RegularOnlyTests(unittest.TestCase):
-    def test_aaa_ignores_other_grades_and_uses_actual_regular_column(self):
-        table='<table><tr><th></th><th>Premium</th><th>Regular</th><th>Diesel</th></tr><tr><td>Current Avg.</td><td>$3.84</td><td>$2.94</td><td>$3.99</td></tr></table>'
+class MultiFuelTests(unittest.TestCase):
+    def test_aaa_uses_actual_columns_including_missing_regular(self):
+        table='<table><tr><th></th><th>Premium</th><th>Regular</th><th>Diesel</th><th>Mid</th></tr><tr><td>Current Avg.</td><td>$3.84</td><td>$2.94</td><td>$3.99</td><td>$3.40</td></tr><tr><td>Yesterday Avg.</td><td>$3.80</td><td>$2.95</td><td>N/A</td><td>$3.38</td></tr></table>'
         no_regular='<table><tr><th></th><th>Regular</th><th>Premium</th></tr><tr><td>Current Avg.</td><td>N/A</td><td>$3.45</td></tr></table>'
         _,areas=parse_aaa('<p>Price as of 12/31/26</p>'+table+'<h3 data-title>Missing Regular</h3>'+no_regular)
-        self.assertEqual(areas,{"Statewide average":{"regular":{"current":2.94}}})
+        statewide=areas["Statewide average"]
+        self.assertEqual({f:p["current"] for f,p in statewide.items()},{"regular":2.94,"midgrade":3.40,"premium":3.84,"diesel":3.99})
+        self.assertNotIn("yesterday",statewide["diesel"])
+        self.assertEqual(areas["Missing Regular"],{"premium":{"current":3.45}})
 
-    def test_legacy_storage_cleanup_preserves_regular_history_and_market(self):
+    def test_legacy_storage_retains_all_supported_grades_and_market(self):
         regular={"2026-12-31":3.0}
         other={"2026-12-31":4.0}
         record={"fuel":"regular","origin":"2026-12-31","horizon":"7"}
-        saved={"history":{"regular":regular,"premium":other},"observed":{"regular":regular,"diesel":other},
+        saved={"history":{"regular":regular,"premium":other,"electric":other},"observed":{"regular":regular,"diesel":other},
                "cached":{"day":"2026-12-31","prices":{"regular":{"current":3},"midgrade":{"current":3.5}}},
                "forecast_ledger":{"regular:2026-12-31:7":record,"premium:2026-12-31:7":{"fuel":"premium"}},
                "market":{"oil":{"2026-12-30":80}},"provider":"eia","advanced_checked":"2026-12-31"}
-        cleaned=regular_storage(saved)
-        self.assertEqual(cleaned["history"],{"regular":regular})
-        self.assertEqual(cleaned["observed"],{"regular":regular})
-        self.assertEqual(cleaned["cached"],{"day":"2026-12-31","prices":{"regular":{"current":3}}})
-        self.assertEqual(cleaned["forecast_ledger"],{"regular:2026-12-31:7":record})
+        cleaned=fuel_storage(saved)
+        self.assertEqual(cleaned["history"],{"regular":regular,"premium":other})
+        self.assertEqual(cleaned["observed"],saved["observed"])
+        self.assertEqual(cleaned["cached"],saved["cached"])
+        self.assertEqual(cleaned["forecast_ledger"],saved["forecast_ledger"])
         self.assertEqual(cleaned["market"],saved["market"])
         self.assertEqual(cleaned["provider"],saved["provider"])
-        self.assertEqual(cleaned["advanced_checked"],saved["advanced_checked"])
-        self.assertEqual(regular_storage(cleaned),cleaned)
-        self.assertIsNone(regular_storage({"cached":{"day":"2026-12-31","prices":{"premium":{"current":4}}}})["cached"])
+        self.assertEqual(fuel_storage(cleaned),cleaned)
+        self.assertEqual(fuel_storage({"cached":{"day":"2026-12-31","prices":{"premium":{"current":4}}}})["cached"]["prices"]["premium"]["current"],4)
 
-    def test_forecasts_ignore_legacy_grades_and_selections(self):
+    def test_forecasts_selected_grades_only_and_independent_prices(self):
         day="2026-12-31"
-        history={"regular":{day:3},"premium":{day:4}}
-        self.assertEqual(set(build_forecasts(history,{},day,{**DEFAULTS,"fuels":["premium"]})),{"regular"})
+        history={"regular":{day:3},"premium":{day:4},"midgrade":{day:3.5},"diesel":{day:4.5}}
+        result=build_forecasts(history,{},day,{**DEFAULTS,"fuels":["premium","diesel"]})
+        self.assertEqual(set(result),{"premium","diesel"})
+        self.assertEqual(result["premium"]["7"]["price"],4)
+        self.assertEqual(result["diesel"]["7"]["price"],4.5)
         self.assertEqual(build_forecasts({"premium":{day:4}}, {},day,DEFAULTS),{})
 
-    def test_ledger_never_records_or_scores_other_grades(self):
+    def test_ledger_scores_each_fuel_only_against_its_own_actual(self):
         from gas_price_forecast.learning import record_forecasts,evaluate_ledger
         day="2026-12-31"
         pred={"7":{"date":"2027-01-07","change":.15,"method":"provisional"}}
-        prep={"regular":pred,"premium":pred}
-        observed={"regular":{day:3},"premium":{day:4}}
+        prep={"regular":pred,"premium":pred,"diesel":pred}
+        observed={"regular":{day:3},"premium":{day:4},"diesel":{day:5}}
         ledger=record_forecasts({},prep,observed,day,"market",.05,day,"eia")
-        self.assertEqual(set(ledger),{"regular:2026-12-31:7"})
-        legacy={**ledger,"premium:2026-12-31:7":{**ledger["regular:2026-12-31:7"],"fuel":"premium","actual_change":.2}}
-        self.assertEqual(evaluate_ledger(legacy,"2027-01-07","eia","market",.05),{})
-        self.assertEqual(record_forecasts(legacy,{},observed,day,"market",.05,day,"eia"),ledger)
+        self.assertEqual(set(ledger),{f"{f}:{day}:7" for f in prep})
+        observed["premium"]["2027-01-07"]=3.80
+        observed["diesel"]["2027-01-07"]=5.30
+        scored=record_forecasts(ledger,{},observed,"2027-01-07","market",.05,"2027-01-07","eia")
+        self.assertIsNone(scored[f"regular:{day}:7"]["actual_change"])
+        self.assertEqual(scored[f"premium:{day}:7"]["actual_change"],-.2)
+        self.assertEqual(scored[f"diesel:{day}:7"]["actual_change"],.3)
+        self.assertEqual(set(evaluate_ledger(scored,"2027-01-07","eia","market",.05)),{"premium","diesel"})
+
+    def test_diesel_market_isolation(self):
+        day="2026-12-31"
+        market={k:{day:v} for k,v in {"wholesale":2.1,"supply":30000,"diesel_wholesale":3.1,"diesel_supply":25000,
+                                    "regional_price":2.99,"refinery_utilization":90,"gasoline_demand":8000}.items()}
+        cfg={**DEFAULTS,"fuels":["regular","diesel"]}
+        _,active,states,_=active_market(market,cfg,day,{})
+        diesel=market_for_fuel(active,"diesel")
+        self.assertEqual(diesel["wholesale"],market["diesel_wholesale"])
+        self.assertEqual(diesel["supply"],market["diesel_supply"])
+        self.assertNotIn("regional_price",diesel)
+        self.assertNotIn("gasoline_demand",diesel)
+        self.assertEqual(fuel_modes(active,cfg),{"regular":"partial_market","diesel":"partial_market"})
+        self.assertEqual(fuel_modes({"diesel_wholesale":market["diesel_wholesale"]},cfg),{"regular":"local_only","diesel":"partial_market"})
+
+
+class MultiFuelMarketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_diesel_only_fetches_diesel_benchmarks(self):
+        async def fake(session,series,executor,**kwargs):
+            return {"2026-12-31":1.0},"EIA",None
+        with patch("gas_price_forecast.sources.eia_resilient",new=AsyncMock(side_effect=fake)) as fetch:
+            result=await markets(None,{**DEFAULTS,"state":"OH","fuels":["diesel"]},asyncio.to_thread,date(2026,12,31))
+        self.assertEqual(set(result["series"]),{"oil","diesel_wholesale","diesel_supply"})
+        self.assertEqual({c.args[1] for c in fetch.await_args_list},{"RWTC","EER_EPD2DXL0_PF4_Y35NY_DPG","WDISTP21"})
+        with patch("gas_price_forecast.sources.eia_resilient",new=AsyncMock(side_effect=fake)) as fetch:
+            result=await markets(None,{**DEFAULTS,"state":"OH","fuels":["regular","midgrade","premium","diesel"]},asyncio.to_thread,date(2026,12,31))
+        self.assertEqual(fetch.await_count,5)
+        self.assertEqual(set(result["series"]),{"oil","wholesale","supply","diesel_wholesale","diesel_supply"})
 
 
 class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
@@ -467,10 +504,10 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
             config_entries=types.SimpleNamespace(async_update_entry=Mock(),async_forward_entry_setups=AsyncMock())
             hass=types.SimpleNamespace(config_entries=config_entries,data={})
             self.assertTrue(await module.async_migrate_entry(hass,entry))
-            config_entries.async_update_entry.assert_called_once_with(entry,version=2,data={"state":"OH","provider":"fred"},options={"threshold":.08})
+            config_entries.async_update_entry.assert_called_once_with(entry,version=3,data={"state":"OH","provider":"fred","fuels":["premium"]},options={"threshold":.08,"fuels":["diesel"]})
             self.assertTrue(await module.async_setup_entry(hass,entry))
             config_entries.async_forward_entry_setups.assert_awaited_once_with(entry,["sensor","button"])
-            self.assertEqual({c.args[0] for c in registry.async_remove.call_args_list},{"binary_sensor.regular_alert_rising","sensor.premium_price","binary_sensor.midgrade_alert_falling","sensor.diesel_price"})
+            self.assertEqual({c.args[0] for c in registry.async_remove.call_args_list},{"sensor.regular_price","sensor.regular_change_7","binary_sensor.regular_alert_rising","sensor.premium_price","binary_sensor.midgrade_alert_falling","sensor.action"})
 
 
 class StateDisplayTests(unittest.TestCase):
@@ -697,6 +734,34 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.data["forecasts"]["regular"]["7"]={"trend":"rising","date":"2027-01-07"}
                 self.assertEqual(change_date.native_value,date(2027,1,7))
                 self.assertEqual(change_date.device_class,"date")
+                c.config["fuels"]=["regular","midgrade","premium","diesel"]
+                c.data["prices"]={f:{"current":v} for f,v in (("regular",3),("midgrade",3.5),("premium",4),("diesel",4.5))}
+                c.data["recommendations"]={f:{"action":"Wait" if f=="diesel" else "Fill Up Now"} for f in c.config["fuels"]}
+                all_entities=[]
+                await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),all_entities.extend)
+                ids={e._attr_unique_id:e for e in all_entities}
+                self.assertEqual(len(all_entities),len(ids))
+                self.assertEqual(len(all_entities),63)
+                for f,v in (("regular",3),("midgrade",3.5),("premium",4),("diesel",4.5)):
+                    self.assertEqual(ids[f"entry_{f}_price"].native_value,v)
+                    self.assertIn(f"entry_{f}_confidence_7",ids)
+                    self.assertIn(f"entry_{f}_expected_change",ids)
+                self.assertEqual(ids["entry_diesel_action"].native_value,"Wait")
+                self.assertEqual(ids["entry_premium_action"].native_value,"Fill Up Now")
+                self.assertEqual(ids["entry_diesel_wholesale"]._attr_name,"Wholesale diesel price")
+                c.config["fuels"]=["diesel"]
+                only=[]
+                await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),only.extend)
+                self.assertNotIn("entry_regular_price",{e._attr_unique_id for e in only})
+                self.assertNotIn("entry_wholesale",{e._attr_unique_id for e in only})
+                self.assertIn("entry_diesel_wholesale",{e._attr_unique_id for e in only})
+                c.config["forecast"]=False
+                only=[]
+                await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),only.extend)
+                self.assertEqual({e._attr_unique_id for e in only},{"entry_diesel_price","entry_database_size"})
+                c.config.update(fuels=["regular"],forecast=True)
+                c.data.pop("recommendations")
+                c.data.pop("prices")
                 by_key={e._attr_unique_id.removeprefix("entry_"):e for e in entities}
                 # Confirm each forecast sensor can display collecting when its value
                 # is absent for this reason, and numeric metadata is restored later.

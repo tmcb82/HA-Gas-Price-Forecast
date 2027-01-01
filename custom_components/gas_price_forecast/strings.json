@@ -17,13 +17,13 @@
       },
       "settings": {
         "title": "Forecast settings",
-        "description": "Choose your forecast options and market source.",
+        "description": "Choose fuel grades, forecast options and market source.",
         "data": {
           "forecast": "Enable forecasts",
           "provider": "Market data provider",
           "api_key": "Trading Economics API key (only if selected)",
-          "wholesale": "Include wholesale gasoline prices",
-          "regional": "Include regional gasoline stocks (EIA)",
+          "wholesale": "Include wholesale fuel prices",
+          "regional": "Include regional fuel inventories (EIA)",
           "threshold": "Minimum significant price change",
           "refresh_hours": "Refresh interval",
           "eia_api_key": "EIA API key (optional, free)",
@@ -32,22 +32,24 @@
           "advanced_market": "Use additional market indicators",
           "ai_enabled": "Enable AI-assisted predictions",
           "ai_agent": "AI news analysis agent",
-          "ai_time": "Daily AI analysis time (Eastern Time)"
+          "ai_time": "Daily AI analysis time (Eastern Time)",
+          "fuels": "Fuel grades"
         },
         "data_description": {
           "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
           "threshold": "Minimum absolute projected change, in dollars per gallon.",
-          "regional": "Regional PADD gasoline inventories use EIA, including its official weekly publication as a fallback.",
+          "regional": "Gasoline inventories for gasoline grades; distillate inventories for diesel. Uses EIA regional PADD series.",
           "refresh_hours": "AAA publishes daily; market data can change on business days.",
           "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat.",
           "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
           "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button.",
-          "advanced_market": "Collect regional regular prices, refinery utilization, regional refiner gasoline production and U.S. gasoline product supplied. Used only for forecasting; no extra market sensors.",
+          "advanced_market": "Use applicable supplemental market indicators. Diesel uses refinery utilization, not gasoline-specific production, demand or retail benchmarks.",
           "ai_enabled": "Optional daily web research using your existing AI provider; API usage may incur charges. Predictions initially run in comparison-only mode.",
           "ai_agent": "Select an OpenAI, Gemini or Claude AI Task with web search enabled, or a search-only conversation agent without Home Assistant tools.",
-          "ai_time": "Default 12:30 PM Eastern. Runs once daily; catches up after a missed time if Home Assistant is running again."
+          "ai_time": "Default 12:30 PM Eastern. Runs once daily; catches up after a missed time if Home Assistant is running again.",
+          "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history."
         }
       }
     },
@@ -57,7 +59,8 @@
       "api_key_required": "A Trading Economics API key is required.",
       "fred_key_required": "A FRED API key is required.",
       "ai_agent_required": "Configure and select a supported web-search-enabled AI agent without device-control tools, or disable AI assistance.",
-      "ai_invalid_time": "Enter a valid Eastern Time."
+      "ai_invalid_time": "Enter a valid Eastern Time.",
+      "fuel_required": "Select at least one fuel grade."
     },
     "abort": {
       "already_configured": "This location is already configured."
@@ -71,8 +74,8 @@
           "forecast": "Enable forecasts",
           "provider": "Market data provider",
           "api_key": "Trading Economics API key (only if selected)",
-          "wholesale": "Include wholesale gasoline prices",
-          "regional": "Include regional gasoline stocks (EIA)",
+          "wholesale": "Include wholesale fuel prices",
+          "regional": "Include regional fuel inventories (EIA)",
           "threshold": "Minimum significant price change",
           "refresh_hours": "Refresh interval",
           "eia_api_key": "EIA API key (optional, free)",
@@ -81,22 +84,24 @@
           "advanced_market": "Use additional market indicators",
           "ai_enabled": "Enable AI-assisted predictions",
           "ai_agent": "AI news analysis agent",
-          "ai_time": "Daily AI analysis time (Eastern Time)"
+          "ai_time": "Daily AI analysis time (Eastern Time)",
+          "fuels": "Fuel grades"
         },
         "data_description": {
           "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
           "api_key": "Only for Trading Economics. Leave blank when using EIA.",
           "forecast": "Disable to collect only AAA retail prices.",
           "threshold": "Minimum absolute projected change, in dollars per gallon.",
-          "regional": "Regional PADD gasoline inventories use EIA, including its official weekly publication as a fallback.",
+          "regional": "Gasoline inventories for gasoline grades; distillate inventories for diesel. Uses EIA regional PADD series.",
           "refresh_hours": "AAA publishes daily; market data can change on business days.",
           "eia_api_key": "Recommended if EIA web pages return HTTP 403. Register for a free key at https://www.eia.gov/opendata/register.php. Enter it here, not in chat.",
           "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
           "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button.",
-          "advanced_market": "Collect regional regular prices, refinery utilization, regional refiner gasoline production and U.S. gasoline product supplied. Used only for forecasting; no extra market sensors.",
+          "advanced_market": "Use applicable supplemental market indicators. Diesel uses refinery utilization, not gasoline-specific production, demand or retail benchmarks.",
           "ai_enabled": "Optional daily web research using your existing AI provider; API usage may incur charges. Predictions initially run in comparison-only mode.",
           "ai_agent": "Select an OpenAI, Gemini or Claude AI Task with web search enabled, or a search-only conversation agent without Home Assistant tools.",
-          "ai_time": "Default 12:30 PM Eastern. Runs once daily; catches up after a missed time if Home Assistant is running again."
+          "ai_time": "Default 12:30 PM Eastern. Runs once daily; catches up after a missed time if Home Assistant is running again.",
+          "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history."
         }
       }
     },
@@ -106,7 +111,8 @@
       "api_key_required": "A Trading Economics API key is required.",
       "fred_key_required": "A FRED API key is required.",
       "ai_agent_required": "Configure and select a supported web-search-enabled AI agent without device-control tools, or disable AI assistance.",
-      "ai_invalid_time": "Enter a valid Eastern Time."
+      "ai_invalid_time": "Enter a valid Eastern Time.",
+      "fuel_required": "Select at least one fuel grade."
     }
   },
   "entity": {

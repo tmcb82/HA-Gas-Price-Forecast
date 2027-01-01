@@ -1,20 +1,45 @@
 """Gas Price Forecast integration."""
 from homeassistant.const import Platform
 from homeassistant.helpers import entity_registry as er
-from .const import DOMAIN
+from .const import DOMAIN,DEFAULTS,HORIZONS,GASOLINE_FUELS,selected_fuels
 from .coordinator import GasCoordinator
 from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME
 
 PLATFORMS=[Platform.SENSOR,Platform.BUTTON]
-SHARED_ENTITY_KEYS={"action","days_until_increase","expected_increase","source_status","oil","wholesale","supply","eia_test","database_size"}
+def desired_entity_keys(config):
+    """Keep stable regular IDs and create only selected fuel entities."""
+    fuels=selected_fuels(config)
+    keys={"database_size",*(f"{f}_price" for f in fuels)}
+    if not config["forecast"]:
+        return keys
+    keys.update(("source_status","oil","eia_test"))
+    for fuel in fuels:
+        keys.update(f"{fuel}_{kind}_7" for kind in ("trend","change","change_date","confidence","forecast"))
+        keys.update(f"{fuel}_price_{h}" for h in HORIZONS)
+        keys.add(f"{fuel}_expected_change")
+        keys.update(k if fuel=="regular" else f"{fuel}_{k}" for k in ("action","days_until_increase","expected_increase"))
+    if any(f in GASOLINE_FUELS for f in fuels):
+        if config["wholesale"]:
+            keys.add("wholesale")
+        if config["regional"]:
+            keys.add("supply")
+    if "diesel" in fuels:
+        if config["wholesale"]:
+            keys.add("diesel_wholesale")
+        if config["regional"]:
+            keys.add("diesel_supply")
+    return keys
+
 
 async def async_migrate_entry(hass,entry):
-    if entry.version>2:
+    if entry.version>3:
         return False
-    if entry.version==1:
-        hass.config_entries.async_update_entry(entry,version=2,
-            data={k:v for k,v in entry.data.items() if k!="fuels"},
-            options={k:v for k,v in entry.options.items() if k!="fuels"})
+    if entry.version<3:
+        data=dict(entry.data); options=dict(entry.options)
+        data["fuels"]=list(selected_fuels(data))
+        if "fuels" in options:
+            options["fuels"]=list(selected_fuels(options))
+        hass.config_entries.async_update_entry(entry,version=3,data=data,options=options)
     return True
 
 async def async_setup_entry(hass,entry):
@@ -24,13 +49,16 @@ async def async_setup_entry(hass,entry):
     hass.data.setdefault(DOMAIN,{})[entry.entry_id]=coordinator
     await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
     registry=er.async_get(hass)
-    # Remove obsolete entities from this entry, without changing regular or shared IDs.
+    # Remove obsolete or deselected entities, without changing retained IDs.
+    # Keep registry IDs when forecasting or optional market sensors are
+    # temporarily disabled, as in previous releases. Remove deselected grades.
+    desired=desired_entity_keys({**DEFAULTS,**entry.data,**entry.options,"forecast":True,"wholesale":True,"regional":True})
     prefix=f"{entry.entry_id}_"
     for entity in er.async_entries_for_config_entry(registry,entry.entry_id):
         if entity.platform!=DOMAIN or not entity.unique_id.startswith(prefix):
             continue
         key=entity.unique_id[len(prefix):]
-        if entity.domain=="binary_sensor" or (not key.startswith("regular_") and key not in SHARED_ENTITY_KEYS):
+        if entity.domain=="binary_sensor" or key not in desired:
             registry.async_remove(entity.entity_id)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     coordinator.start_ai_schedule()

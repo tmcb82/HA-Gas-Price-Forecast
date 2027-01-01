@@ -25,15 +25,14 @@ TODAY=date(2027,1,1)
 def legacy():
     return {
         "provider":"eia",
-        "history":{"regular":{"2024-01-01":3.10,"2026-12-30":3.02,"2026-12-31":3.18},"premium":{"2026-12-31":4.0}},
-        "observed":{"regular":{"2024-01-01":3.10,"2026-12-30":3.02,"2026-12-31":3.18},"premium":{"2026-12-31":4.0}},
+        "history":{"regular":{"2024-01-01":3.10,"2026-12-30":3.02,"2026-12-31":3.18}},
+        "observed":{"regular":{"2024-01-01":3.10,"2026-12-30":3.02,"2026-12-31":3.18}},
         "cached":{"day":"2026-12-31","prices":{"regular":{"current":3.18}}},
         "market":{"oil":{"2020-12-31":53,"2022-01-01":76,"2026-12-31":81}},
         "market_sources":{"oil":"EIA API"},"advanced_checked":"2026-12-31","advanced_errors":{},
         "forecast_ledger":{
             "regular:2024-01-01:1":{"fuel":"regular","origin":"2024-01-01","target":"2024-01-02","horizon":"1","actual_change":.12},
             "regular:2026-12-31:1":{"fuel":"regular","origin":"2026-12-31","target":"2027-01-01","horizon":"1","actual_change":None},
-            "premium:2026-12-31:1":{"fuel":"premium","origin":"2026-12-31"},
         },
     }
 
@@ -69,6 +68,24 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.query("SELECT training_price FROM prices WHERE day='2027-01-02'"),[])
         self.db.save("columbus","eia",state,date(2027,1,2))
         self.assertEqual(self.query("SELECT training_price FROM prices WHERE day='2027-01-02'"),[(3.25,)])
+
+    def test_multi_fuel_archive_and_daily_changes_do_not_mix(self):
+        data=legacy()
+        data["history"]["premium"]={"2026-12-30":4.0,"2026-12-31":3.9}
+        data["observed"]["premium"]=dict(data["history"]["premium"])
+        data["history"]["diesel"]={"2026-12-30":3.5,"2026-12-31":3.8}
+        data["observed"]["diesel"]=dict(data["history"]["diesel"])
+        result=self.db.load_or_migrate("columbus","eia",data,TODAY)
+        self.assertEqual(result["observed"]["premium"],data["observed"]["premium"])
+        self.assertEqual(self.query("SELECT fuel,change FROM daily_price_changes ORDER BY fuel"),[("diesel",.3),("premium",-.1),("regular",.16)])
+        self.db.save("columbus","eia",result,TODAY)
+        result["observed"]["diesel"]["2026-12-31"]=3.81
+        self.db.save("columbus","eia",result,TODAY)
+        result["history"].pop("diesel")
+        result["observed"].pop("diesel")
+        self.db.save("columbus","eia",result,TODAY)
+        reopened=HistoryDatabase(self.path).load_or_migrate("columbus","eia",None,TODAY)
+        self.assertEqual(reopened["observed"]["diesel"]["2026-12-31"],3.81)
 
     def test_failed_save_does_not_advance_snapshot(self):
         state=self.db.load_or_migrate("columbus","eia",legacy(),TODAY)
@@ -237,6 +254,54 @@ class HomeAssistantStorageHooksTests(unittest.IsolatedAsyncioTestCase):
             c.store.async_remove.assert_awaited_once()
             self.assertEqual(c.history["regular"]["2026-12-31"],3.18)
             self.assertEqual(c.market_sources,{"oil":"EIA API"})
+
+    async def test_multi_fuel_coordinator_refresh_and_missing_grade(self):
+        from gas_price_forecast.const import DEFAULTS
+        from gas_price_forecast.engine import ForecastCache
+        base=types.ModuleType("homeassistant.helpers.update_coordinator")
+        base.DataUpdateCoordinator=object
+        base.UpdateFailed=RuntimeError
+        http=types.ModuleType("homeassistant.helpers.aiohttp_client")
+        http.async_get_clientsession=Mock()
+        store=types.ModuleType("homeassistant.helpers.storage")
+        store.Store=Mock()
+        with patch.dict(sys.modules,{"homeassistant.helpers.update_coordinator":base,
+            "homeassistant.helpers.aiohttp_client":http,"homeassistant.helpers.storage":store}):
+            spec=importlib.util.spec_from_file_location("gas_price_forecast.multifuel_coordinator_test",root/"custom_components/gas_price_forecast/coordinator.py")
+            module=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            c=module.GasCoordinator.__new__(module.GasCoordinator)
+            c.hass=types.SimpleNamespace(async_add_executor_job=asyncio.to_thread)
+            c.entry=types.SimpleNamespace(entry_id="columbus")
+            c.config={**DEFAULTS,"state":"OH","metro":"Columbus","fuels":["regular","midgrade","premium","diesel"],"advanced_market":False}
+            c.database=HistoryDatabase(self.path)
+            c.store=types.SimpleNamespace(async_load=AsyncMock(return_value=None),async_remove=AsyncMock())
+            c.session=None
+            c.forecast_cache=ForecastCache()
+            c.market_error=None
+            c.cached=None
+            c.market={}
+            c.market_sources={}
+            prices={f:{"current":p,"yesterday":p-.03} for f,p in (("regular",3),("midgrade",3.5),("premium",4),("diesel",4.5))}
+            day="2027-01-01"
+            market={"series":{"oil":{day:80},"wholesale":{day:2.1},"diesel_wholesale":{day:3.1}},"sources":{},"errors":{}}
+            with patch.object(module,"datetime",wraps=datetime) as clock,patch.object(module,"aaa",new=AsyncMock(return_value=(day,{"Columbus":prices}))) as aaa_fetch,patch.object(module,"markets",new=AsyncMock(return_value=market)):
+                clock.now.return_value=datetime(2027,1,1,18,tzinfo=timezone.utc)
+                await c.async_load()
+                result=await c._async_update_data()
+                self.assertEqual(set(result["forecasts"]),set(prices))
+                self.assertEqual(set(result["recommendations"]),set(prices))
+                self.assertEqual(result["prices"]["diesel"]["current"],4.5)
+                self.assertEqual(result["storage_counts"]["forecast_records"],16)
+                # A missing grade must not suppress the remaining fuel prices or invent a diesel quote.
+                aaa_fetch.return_value=(day,{"Columbus":{k:v for k,v in prices.items() if k!="diesel"}})
+                result=await c._async_update_data()
+                self.assertNotIn("diesel",result["prices"])
+                self.assertNotIn("diesel",result["forecasts"])
+                self.assertIn("premium",result["forecasts"])
+                self.assertEqual(c.observed["diesel"][day],4.5)
+                archived=c.database.load_or_migrate("columbus","eia",None,TODAY)
+                self.assertEqual(archived["observed"]["diesel"][day],4.5)
 
     async def test_remove_hook_and_reload_leave_correct_database(self):
         home=types.ModuleType("homeassistant")

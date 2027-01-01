@@ -9,17 +9,17 @@ import json as jsonlib
 import io
 from urllib.parse import urlsplit, urljoin
 
-from .const import STATEWIDE, PADD
+from .const import STATEWIDE, PADD, selected_fuels, GASOLINE_FUELS
 
 AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/3.2.1 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.3.0 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
-FRED_SERIES = {"RWTC":"DCOILWTICO","EER_EPMRU_PF4_Y35NY_DPG":"DGASNYH"}
+FRED_SERIES = {"RWTC":"DCOILWTICO","EER_EPMRU_PF4_Y35NY_DPG":"DGASNYH","EER_EPD2DXL0_PF4_Y35NY_DPG":"DDFUELNYH"}
 LABELS = {"current avg": "current", "yesterday avg": "yesterday", "week ago avg": "week_ago", "month ago avg": "month_ago", "year ago avg": "year_ago"}
 
 class SourceError(Exception):
@@ -93,30 +93,36 @@ def parse_aaa(html):
     except ValueError:
         raise SourceError("AAA publication date invalid") from None
     output = {}
+    aliases={"regular":"regular","regularunleaded":"regular","mid":"midgrade","midgrade":"midgrade",
+             "premium":"premium","premiumunleaded":"premium","highgrade":"premium","midgradeunleaded":"midgrade","diesel":"diesel"}
+    def fuel_name(value):
+        return aliases.get(re.sub(r"[^a-z]","",value.lower())) or aliases.get(value.lower().strip())
     for area, table in parser.tables:
-        column = None
-        prices = {}
+        columns={}
+        prices={}
         for row in table:
             if not row:
                 continue
-            candidate = next((i for i,v in enumerate(row) if v.lower()=="regular"),None)
-            if candidate is not None:
-                column = candidate
+            label=LABELS.get(row[0].lower().rstrip("."))
+            if not label:
+                candidate={fuel_name(v):i for i,v in enumerate(row) if fuel_name(v)}
+                if candidate and len(row)>2 and not any(number(v) is not None for v in row[1:]):
+                    columns=candidate
                 continue
-            label = LABELS.get(row[0].lower().rstrip("."))
-            if not label or column is None:
-                continue
-            value = number(row[column]) if column < len(row) else None
-            if value is not None and 0 < value < 30:
-                prices[label] = value
-        if "current" in prices:
-            output.setdefault(area, {"regular":prices})
+            for fuel,i in columns.items():
+                value=number(row[i]) if i<len(row) else None
+                if value is not None and 0<value<30:
+                    prices.setdefault(fuel,{})[label]=value
+        valid={fuel:values for fuel,values in prices.items() if "current" in values}
+        if valid:
+            output.setdefault(area,{}).update(valid)
         elif area in output:
             for row in table:
-                if len(row) >= 4 and row[0].lower()=="regular unleaded":
-                    value = number(row[-2])
-                    if value and 0 < value < 30:
-                        output[area]["regular"].update(record_high=value, record_date=row[-1])
+                fuel=fuel_name(row[0]) if row else None
+                if fuel in output[area] and len(row)>=4:
+                    value=number(row[-2])
+                    if value is not None and 0<value<30:
+                        output[area][fuel].update(record_high=value,record_date=row[-1])
     if STATEWIDE not in output:
         raise SourceError("AAA state price table missing")
     return day, output
@@ -533,26 +539,33 @@ async def markets(session, config, executor, today=None):
     kwargs={"today":today, **({"eia_key":api_key,"api_route":config.get("eia_route","native"),"gate":EiaRequestGate()} if api_key else {})}
     fred_key=(config.get("fred_api_key") or "").strip()
     spot_kwargs={**kwargs, **({"fred_key":fred_key,"prefer_fred":config["provider"]=="fred"} if fred_key else {})}
+    fuels=selected_fuels(config)
+    gasoline=any(f in GASOLINE_FUELS for f in fuels)
+    diesel="diesel" in fuels
     if config["provider"] == "trading_economics":
-        tasks["te"] = te_markets(session, config.get("api_key",""), config["wholesale"])
+        tasks["te"] = te_markets(session, config.get("api_key",""), config["wholesale"] and gasoline)
     else:
         tasks["oil"] = eia_resilient(session, "RWTC", executor,**spot_kwargs)
-        if config["wholesale"]:
+        if config["wholesale"] and gasoline:
             tasks["wholesale"] = eia_resilient(session, "EER_EPMRU_PF4_Y35NY_DPG", executor,**spot_kwargs)
-    if config["regional"]:
+    if config["regional"] and gasoline:
         tasks["supply"] = eia_resilient(session, f"WGTSTP{PADD[config['state']]}1", executor, weekly=True,**kwargs)
+    if diesel and config["wholesale"]:
+        tasks["diesel_wholesale"]=eia_resilient(session,"EER_EPD2DXL0_PF4_Y35NY_DPG",executor,**spot_kwargs)
+    if diesel and config["regional"]:
+        tasks["diesel_supply"]=eia_resilient(session,f"WDISTP{PADD[config['state']]}1",executor,weekly=True,**kwargs)
     results = await asyncio.gather(*tasks.values(), return_exceptions=True)
     for kind,result in zip(tasks,results):
         if isinstance(result,Exception):
             errors["oil" if kind=="te" else kind] = error_message(result)
-            if kind=="te" and config["wholesale"]:
+            if kind=="te" and config["wholesale"] and gasoline:
                 errors["wholesale"] = "Trading Economics market request failed"
             continue
         if kind=="te":
             oil,gas = result
             series["oil"] = oil
             sources["oil"] = "Trading Economics"
-            if config["wholesale"]:
+            if config["wholesale"] and gasoline:
                 if gas:
                     series["wholesale"] = gas
                     sources["wholesale"] = "Trading Economics"
@@ -620,7 +633,10 @@ async def advanced_markets(session, cfg, executor, today, existing, base_errors)
     fred_key=(cfg.get("fred_api_key") or "").strip()
     eia_key=(cfg.get("eia_api_key") or "").strip()
     report={"series":{},"sources":{},"errors":{}}
+    gasoline=any(f in GASOLINE_FUELS for f in selected_fuels(cfg))
     specs=advanced_series(region)
+    if not gasoline:
+        specs={k:v for k,v in specs.items() if k=="refinery_utilization"}
     async def get_regional():
         warning=None
         if fred_key:
@@ -640,7 +656,9 @@ async def advanced_markets(session, cfg, executor, today, existing, base_errors)
     async def get_report():
         raw=await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=15)
         return await executor(parse_advanced_report,raw,region,today)
-    jobs={"regional_price":get_regional(),"report":get_report()}
+    jobs={"report":get_report()}
+    if gasoline:
+        jobs["regional_price"]=get_regional()
     denied=any("api.eia.gov: HTTP 403" in str(v) or "api.eia.gov: HTTP 429" in str(v) for v in base_errors.values())
     # Gradually fill historical data without multiplying polling traffic.
     if eia_key and not denied:
@@ -661,6 +679,8 @@ async def advanced_markets(session, cfg, executor, today, existing, base_errors)
             continue
         if name=="report":
             for kind,series in value.items():
+                if kind not in specs:
+                    continue
                 report["series"].setdefault(kind,{}).update(series)
                 report["sources"][kind]="EIA weekly petroleum report"
             for kind in specs.keys()-{"regional_price"}-value.keys():

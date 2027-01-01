@@ -2,17 +2,42 @@
 from datetime import date
 from copy import deepcopy
 from .forecast import forecast, shift
-from .const import HORIZONS,ADVANCED_MARKET_KINDS
+from .const import HORIZONS,ADVANCED_MARKET_KINDS,FUELS,GASOLINE_FUELS,selected_fuels
+
+def market_for_fuel(market,fuel):
+    """Map the appropriate product's benchmarks to the common model inputs."""
+    if fuel=="diesel":
+        mapping={"oil":"oil","wholesale":"diesel_wholesale","supply":"diesel_supply",
+                 "refinery_utilization":"refinery_utilization"}
+    else:
+        mapping={k:k for k in ("oil","wholesale","supply",*ADVANCED_MARKET_KINDS)}
+    return {target:market[source] for target,source in mapping.items() if market.get(source)}
+
+
+def fuel_modes(market,config):
+    return {fuel:("market" if market.get("oil") else
+                  "partial_market" if market_for_fuel(market,fuel).get("wholesale") else "local_only")
+            for fuel in selected_fuels(config)}
+
 
 def build_forecasts(history, market, day, config, mode="market", performance=None):
-    series=history.get("regular",{})
-    if day not in series:
-        return {}
-    predictions=forecast(series,market,day,config["provider"],config["threshold"],force_provisional=mode!="market",live=(performance or {}).get("regular",{}))
-    for prediction in predictions.values():
-        prediction["data_mode"]=mode
-    return {"regular":predictions}
-
+    result={}
+    for fuel in selected_fuels(config):
+        series=history.get(fuel,{})
+        if day not in series:
+            continue
+        fuel_mode=mode.get(fuel,"local_only") if isinstance(mode,dict) else mode
+        inputs=market_for_fuel(market,fuel)
+        if fuel_mode=="local_only":
+            inputs={k:v for k,v in inputs.items() if k in ADVANCED_MARKET_KINDS}
+        # Diesel's spot/inventory inputs come from EIA/FRED even with TE crude.
+        # Apply the more conservative publication lag to these mixed sources.
+        provider="eia" if fuel=="diesel" and config["provider"]=="trading_economics" else config["provider"]
+        predictions=forecast(series,inputs,day,provider,config["threshold"],force_provisional=fuel_mode!="market",live=(performance or {}).get(fuel,{}))
+        for prediction in predictions.values():
+            prediction["data_mode"]=fuel_mode
+        result[fuel]=predictions
+    return result
 
 
 class ForecastCache:
@@ -23,30 +48,28 @@ class ForecastCache:
         self._result=None
 
     def build(self,history,market,day,config,mode="market",performance=None):
-        inputs=(history.get("regular",{}),market,day,config["provider"],config["threshold"],mode,(performance or {}).get("regular",{}))
+        fuels=selected_fuels(config)
+        inputs=({f:history.get(f,{}) for f in fuels},market,day,config["provider"],config["threshold"],mode,
+                {f:(performance or {}).get(f,{}) for f in fuels})
         if self._inputs is not None and inputs==self._inputs:
             return deepcopy(self._result)
         result=build_forecasts(history,market,day,config,mode,performance)
-        # The coordinator's history and market dictionaries can be updated in
-        # place. Snapshot the inputs and results rather than retaining aliases.
         self._inputs=deepcopy(inputs)
         self._result=deepcopy(result)
         return result
 
 
-def regular_storage(saved):
-    """Retain regular observations and forecasts in their existing storage format."""
+def fuel_storage(saved):
+    """Keep all supported fuel records when migrating the historical HA store."""
     result=dict(saved)
     for key in ("history","observed"):
-        series=saved.get(key,{}).get("regular",{})
-        result[key]={"regular":series} if series else {}
+        result[key]={fuel:series for fuel,series in saved.get(key,{}).items() if fuel in FUELS}
     cached=saved.get("cached")
     if cached:
-        prices=cached.get("prices",{}).get("regular",{})
-        result["cached"]={**cached,"prices":{"regular":prices}} if "current" in prices else None
-    result["forecast_ledger"]={k:v for k,v in saved.get("forecast_ledger",{}).items() if v.get("fuel")=="regular"}
+        prices={fuel:values for fuel,values in cached.get("prices",{}).items() if fuel in FUELS and "current" in values}
+        result["cached"]={**cached,"prices":prices} if prices else None
+    result["forecast_ledger"]={k:v for k,v in saved.get("forecast_ledger",{}).items() if v.get("fuel") in FUELS}
     return result
-
 
 
 def merge_market_observations(market,source_names,report):
@@ -61,7 +84,13 @@ def merge_market_observations(market,source_names,report):
 
 
 def active_market(market, cfg, now, source_names):
-    requested=["oil"] + (["wholesale"] if cfg["wholesale"] else []) + (["supply"] if cfg["regional"] else [])
+    fuels=selected_fuels(cfg)
+    gasoline=any(f in GASOLINE_FUELS for f in fuels)
+    requested=["oil"]
+    if cfg["wholesale"]:
+        requested+=(["wholesale"] if gasoline else [])+(["diesel_wholesale"] if "diesel" in fuels else [])
+    if cfg["regional"]:
+        requested+=(["supply"] if gasoline else [])+(["diesel_supply"] if "diesel" in fuels else [])
     latest={}
     active={}
     states={}
@@ -72,13 +101,13 @@ def active_market(market, cfg, now, source_names):
             continue
         day=max(values)
         latest[kind]={"date":day,"value":values[day],"source":source_names.get(kind)}
-        stale=day<shift(now,-(21 if kind=="supply" else 10))
+        stale=day<shift(now,-(21 if kind in ("supply","diesel_supply") else 10))
         states[kind]="stale" if stale else "available"
         if not stale:
             active[kind]=values
     if "oil" in active:
         mode="market"
-    elif "wholesale" in active:
+    elif "wholesale" in active or "diesel_wholesale" in active:
         mode="partial_market"
     else:
         mode="local_only"

@@ -7,7 +7,8 @@ from pathlib import Path
 import sqlite3
 from threading import RLock
 
-from .engine import regular_storage
+from .engine import fuel_storage
+from .const import FUELS
 
 DATABASE_DIRECTORY = "gas_price_forecast"
 DATABASE_FILENAME = "gas_price_forecast.db"
@@ -87,6 +88,61 @@ CREATE INDEX IF NOT EXISTS ai_trial_target ON ai_trials(entry_id,target) WHERE a
 """
 
 
+# Preserve all v1/v2 rows under regular and keep one atomic schema upgrade.
+_FUEL_MIGRATION = """
+BEGIN IMMEDIATE;
+DROP VIEW IF EXISTS daily_price_changes;
+ALTER TABLE prices RENAME TO prices_v2;
+CREATE TABLE prices (
+    entry_id TEXT NOT NULL REFERENCES locations(entry_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    training_price REAL,
+    observed_price REAL,
+    fuel TEXT NOT NULL DEFAULT 'regular',
+    PRIMARY KEY(entry_id,fuel,day)
+);
+INSERT INTO prices(entry_id,day,training_price,observed_price)
+SELECT entry_id,day,training_price,observed_price FROM prices_v2;
+DROP TABLE prices_v2;
+CREATE VIEW daily_price_changes AS
+SELECT current.entry_id,current.day,previous.observed_price AS previous_price,
+       current.observed_price AS price,
+       ROUND(current.observed_price-previous.observed_price,4) AS change,
+       current.fuel
+FROM prices current JOIN prices previous
+ON previous.entry_id=current.entry_id AND previous.fuel=current.fuel AND previous.day=date(current.day,'-1 day')
+WHERE current.observed_price IS NOT NULL AND previous.observed_price IS NOT NULL;
+DROP INDEX IF EXISTS ai_trial_target;
+ALTER TABLE ai_trials RENAME TO ai_trials_v2;
+CREATE TABLE ai_trials (
+    entry_id TEXT NOT NULL REFERENCES locations(entry_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    horizon TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    threshold REAL NOT NULL,
+    target TEXT NOT NULL,
+    origin_price REAL NOT NULL,
+    baseline_change REAL NOT NULL,
+    candidate_change REAL NOT NULL,
+    applied_change REAL NOT NULL,
+    weight REAL NOT NULL,
+    actual_change REAL,
+    fuel TEXT NOT NULL DEFAULT 'regular',
+    PRIMARY KEY(entry_id,fuel,day,horizon)
+);
+INSERT INTO ai_trials(entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,
+    baseline_change,candidate_change,applied_change,weight,actual_change)
+SELECT entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,
+    baseline_change,candidate_change,applied_change,weight,actual_change FROM ai_trials_v2;
+DROP TABLE ai_trials_v2;
+CREATE INDEX ai_trial_target ON ai_trials(entry_id,fuel,target) WHERE actual_change IS NULL;
+PRAGMA user_version=3;
+COMMIT;
+"""
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -112,7 +168,7 @@ class HistoryDatabase:
         with closing(sqlite3.connect(self.path, timeout=30)) as con:
             con.execute("PRAGMA foreign_keys=ON")
             version=con.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise sqlite3.DatabaseError("Unsupported Gas Price Forecast database version")
             if version == 0:
                 con.executescript(_SCHEMA)
@@ -120,30 +176,35 @@ class HistoryDatabase:
                 con.executescript(_AI_SCHEMA)
                 con.execute("PRAGMA user_version=2")
                 con.commit()
+            if version<3:
+                con.executescript(_FUEL_MIGRATION)
             with con:
                 yield con
 
     def _delta(self, state, key):
         """Skip unchanged working rows; retain a snapshot only after commit."""
         previous=self._saved[1] if self._saved and self._saved[0]==key else {}
-        history=state.get("history",{}).get("regular",{})
-        observed=state.get("observed",{}).get("regular",{})
+        history=state.get("history",{})
+        observed=state.get("observed",{})
         market=state.get("market",{})
         ledger=state.get("forecast_ledger",{})
         old_h=previous.get("history",{})
         old_o=previous.get("observed",{})
         old_m=previous.get("market",{})
         old_l=previous.get("ledger",{})
-        days={d for d in history.keys()|observed.keys()
-              if history.get(d)!=old_h.get(d) or observed.get(d)!=old_o.get(d)}
+        changed_history={}; changed_observed={}
+        for fuel in history.keys()|observed.keys():
+            h=history.get(fuel,{}); o=observed.get(fuel,{})
+            ph=old_h.get(fuel,{}); po=old_o.get(fuel,{})
+            days={d for d in h.keys()|o.keys() if h.get(d)!=ph.get(d) or o.get(d)!=po.get(d)}
+            changed_history[fuel]={d:h[d] for d in days if d in h}
+            changed_observed[fuel]={d:o[d] for d in days if d in o}
         changed={k:r for k,r in ledger.items() if old_l.get(k)!=r}
-        delta={**state,
-               "history":{"regular":{d:history[d] for d in days if d in history}},
-               "observed":{"regular":{d:observed[d] for d in days if d in observed}},
+        delta={**state,"history":changed_history,"observed":changed_observed,
                "market":{k:{d:v for d,v in series.items() if old_m.get(k,{}).get(d)!=v}
                          for k,series in market.items()},
                "forecast_ledger":changed}
-        snapshot={"history":dict(history),"observed":dict(observed),
+        snapshot={"history":{f:dict(v) for f,v in history.items()},"observed":{f:dict(v) for f,v in observed.items()},
                   "market":{k:dict(series) for k,series in market.items()},
                   "ledger":{k:deepcopy(r) if k in changed else old_l[k] for k,r in ledger.items()}}
         return delta,snapshot
@@ -153,12 +214,13 @@ class HistoryDatabase:
         con.execute("""INSERT INTO locations(entry_id,cached) VALUES(?,?)
             ON CONFLICT(entry_id) DO UPDATE SET cached=excluded.cached
             WHERE cached IS NOT excluded.cached""",(entry_id,_json(cached)))
-        history=state.get("history",{}).get("regular",{})
-        observed=state.get("observed",{}).get("regular",{})
-        prices=((entry_id,day,history.get(day),observed.get(day))
-                for day in history.keys()|observed.keys() if day<=today.isoformat())
-        con.executemany("""INSERT INTO prices VALUES(?,?,?,?)
-            ON CONFLICT(entry_id,day) DO UPDATE SET
+        history=state.get("history",{})
+        observed=state.get("observed",{})
+        prices=((entry_id,day,history.get(fuel,{}).get(day),observed.get(fuel,{}).get(day),fuel)
+                for fuel in history.keys()|observed.keys() if fuel in FUELS
+                for day in history.get(fuel,{}).keys()|observed.get(fuel,{}).keys() if day<=today.isoformat())
+        con.executemany("""INSERT INTO prices(entry_id,day,training_price,observed_price,fuel) VALUES(?,?,?,?,?)
+            ON CONFLICT(entry_id,fuel,day) DO UPDATE SET
             training_price=COALESCE(excluded.training_price,prices.training_price),
             observed_price=COALESCE(excluded.observed_price,prices.observed_price)
             WHERE (excluded.training_price IS NOT NULL AND excluded.training_price IS NOT prices.training_price)
@@ -177,15 +239,15 @@ class HistoryDatabase:
             WHERE metadata IS NOT excluded.metadata""",(entry_id,provider,_json(metadata)))
         records=((entry_id,key,record["origin"],_json(record))
                  for key,record in state.get("forecast_ledger",{}).items()
-                 if record.get("fuel")=="regular")
+                 if record.get("fuel") in FUELS)
         con.executemany("""INSERT INTO forecasts VALUES(?,?,?,?)
             ON CONFLICT(entry_id,forecast_key) DO UPDATE SET record=excluded.record
             WHERE record IS NOT excluded.record""",records)
         # Score previously issued AI pairs even if AI assistance is later disabled.
         con.execute("""UPDATE ai_trials SET actual_change=ROUND(
-            (SELECT observed_price FROM prices WHERE prices.entry_id=ai_trials.entry_id AND prices.day=ai_trials.target)-origin_price,4)
+            (SELECT observed_price FROM prices WHERE prices.entry_id=ai_trials.entry_id AND prices.fuel=ai_trials.fuel AND prices.day=ai_trials.target)-origin_price,4)
             WHERE entry_id=? AND target<=? AND actual_change IS NULL AND EXISTS
-            (SELECT 1 FROM prices WHERE prices.entry_id=ai_trials.entry_id AND prices.day=ai_trials.target AND observed_price IS NOT NULL)""",
+            (SELECT 1 FROM prices WHERE prices.entry_id=ai_trials.entry_id AND prices.fuel=ai_trials.fuel AND prices.day=ai_trials.target AND observed_price IS NOT NULL)""",
             (entry_id,today.isoformat()))
 
     def _load(self, con, entry_id, provider, today):
@@ -193,14 +255,14 @@ class HistoryDatabase:
         cutoff=(today-timedelta(days=WORKING_DAYS)).isoformat()
         row=con.execute("SELECT cached FROM locations WHERE entry_id=?",(entry_id,)).fetchone()
         cached=json.loads(row[0]) if row and row[0] is not None else None
-        history={}; observed={}
-        for d,training,actual in con.execute(
-            "SELECT day,training_price,observed_price FROM prices WHERE entry_id=? AND day BETWEEN ? AND ? ORDER BY day",
+        history={"regular":{}}; observed={"regular":{}}
+        for fuel,d,training,actual in con.execute(
+            "SELECT fuel,day,training_price,observed_price FROM prices WHERE entry_id=? AND day BETWEEN ? AND ? ORDER BY fuel,day",
             (entry_id,cutoff,day)):
             if training is not None:
-                history[d]=training
+                history.setdefault(fuel,{})[d]=training
             if actual is not None:
-                observed[d]=actual
+                observed.setdefault(fuel,{})[d]=actual
         market={}
         for kind,d,value in con.execute(
             "SELECT kind,day,value FROM market WHERE entry_id=? AND provider=? AND day BETWEEN ? AND ? ORDER BY kind,day",
@@ -211,7 +273,7 @@ class HistoryDatabase:
         ledger={key:json.loads(record) for key,record in con.execute(
             "SELECT forecast_key,record FROM forecasts WHERE entry_id=? AND origin BETWEEN ? AND ? ORDER BY origin,forecast_key",
             (entry_id,cutoff,day))}
-        return {"history":{"regular":history},"observed":{"regular":observed},"cached":cached,
+        return {"history":history,"observed":observed,"cached":cached,
                 "market":market,"provider":provider,"forecast_ledger":ledger,
                 "market_sources":metadata.get("market_sources") or {},
                 "advanced_checked":metadata.get("advanced_checked"),"advanced_errors":metadata.get("advanced_errors") or {}}
@@ -221,7 +283,7 @@ class HistoryDatabase:
         with _LOCK, self._connection() as con:
             self._saved=None
             if not con.execute("SELECT 1 FROM locations WHERE entry_id=?",(entry_id,)).fetchone():
-                saved=regular_storage(legacy or {})
+                saved=fuel_storage(legacy or {})
                 self._write(con,entry_id,saved,saved.get("provider") or provider,today)
             return self._load(con,entry_id,provider,today)
 
@@ -285,36 +347,36 @@ class HistoryDatabase:
                 con.execute("UPDATE ai_daily SET record=? WHERE entry_id=? AND day=? AND agent=?",
                     (_json(result),entry_id,day,agent))
 
-    def ai_feedback(self, entry_id, day, observed, agent, provider, mode, threshold):
+    def ai_feedback(self, entry_id, day, observed, agent, provider, mode, threshold, fuel="regular"):
         """Score exact target-day prices, retaining all paired trials indefinitely."""
         cutoff=(date.fromisoformat(day)-timedelta(days=180)).isoformat()
         with _LOCK:
             if self._closed:
                 return []
             with self._connection() as con:
-                pending=con.execute("SELECT day,horizon,target,origin_price FROM ai_trials WHERE entry_id=? AND actual_change IS NULL AND target<=? AND day>=?",(entry_id,day,cutoff)).fetchall()
+                pending=con.execute("SELECT day,horizon,target,origin_price FROM ai_trials WHERE entry_id=? AND fuel=? AND actual_change IS NULL AND target<=? AND day>=?",(entry_id,fuel,day,cutoff)).fetchall()
                 updates=[]
                 for origin,horizon,target,price in pending:
                     actual=observed.get(target)
                     if actual is not None:
-                        updates.append((round(actual-price,4),entry_id,origin,horizon))
-                con.executemany("UPDATE ai_trials SET actual_change=? WHERE entry_id=? AND day=? AND horizon=? AND actual_change IS NULL",updates)
+                        updates.append((round(actual-price,4),entry_id,fuel,origin,horizon))
+                con.executemany("UPDATE ai_trials SET actual_change=? WHERE entry_id=? AND fuel=? AND day=? AND horizon=? AND actual_change IS NULL",updates)
                 con.row_factory=sqlite3.Row
                 return [dict(row) for row in con.execute("""SELECT day,horizon,target,baseline_change,candidate_change,actual_change
-                    FROM ai_trials WHERE entry_id=? AND day>=? AND target<=? AND agent=? AND provider=? AND mode=? AND threshold=?
-                    AND actual_change IS NOT NULL ORDER BY day,horizon""",(entry_id,cutoff,day,agent,provider,mode,threshold))]
+                    FROM ai_trials WHERE entry_id=? AND fuel=? AND day>=? AND target<=? AND agent=? AND provider=? AND mode=? AND threshold=?
+                    AND actual_change IS NOT NULL ORDER BY day,horizon""",(entry_id,fuel,cutoff,day,agent,provider,mode,threshold))]
 
-    def record_ai_trials(self, entry_id, day, agent, provider, mode, threshold, trials):
+    def record_ai_trials(self, entry_id, day, agent, provider, mode, threshold, trials, fuel="regular"):
         """Freeze the first paired prediction for each analysis day and horizon."""
         with _LOCK:
             if self._closed:
                 return
             with self._connection() as con:
                 con.executemany("""INSERT OR IGNORE INTO ai_trials
-                    (entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,baseline_change,candidate_change,applied_change,weight)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,baseline_change,candidate_change,applied_change,weight,fuel)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     ((entry_id,day,h,agent,provider,mode,threshold,p["target"],p["origin_price"],p["baseline_change"],
-                      p["candidate_change"],p["applied_change"],p["weight"]) for h,p in trials.items()))
+                      p["candidate_change"],p["applied_change"],p["weight"],fuel) for h,p in trials.items()))
 
     def close(self):
         """Prevent an unloaded coordinator's in-flight poll from recreating data."""

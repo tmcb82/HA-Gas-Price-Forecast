@@ -3,13 +3,13 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from .const import DOMAIN, DEFAULTS, STATES
+from .const import DOMAIN, DEFAULTS, STATES, FUELS, selected_fuels
 from .sources import aaa, markets, SourceError
 from .ai import discover_agents
 from datetime import time
 
-def select(options):
-    return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],mode=selector.SelectSelectorMode.DROPDOWN))
+def select(options,multiple=False):
+    return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],mode=selector.SelectSelectorMode.LIST if multiple else selector.SelectSelectorMode.DROPDOWN,multiple=multiple))
 
 def settings_schema(values,hass):
     compatible=discover_agents(hass)
@@ -19,6 +19,7 @@ def settings_schema(values,hass):
     if selected not in agents:
         agents[selected]="Previously selected agent (not currently eligible)"
     return vol.Schema({
+        vol.Required("fuels",default=list(selected_fuels(values))):select({**FUELS,"premium":"Premium (High-Grade)"},multiple=True),
         vol.Required("forecast",default=values["forecast"]):bool,
         vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free; optional API key)","fred":"FRED (free API key)","trading_economics":"Trading Economics (API subscription)"}),
         vol.Optional("api_key",default=values.get("api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
@@ -36,6 +37,10 @@ def settings_schema(values,hass):
     })
 
 async def validate_settings(hass, state, data):
+    fuels=data.get("fuels",["regular"])
+    if not isinstance(fuels,list) or not fuels or any(not isinstance(f,str) or f not in FUELS for f in fuels):
+        return {"fuels":"fuel_required"}
+    data["fuels"]=list(selected_fuels(data))
     if data.get("ai_enabled") and data["forecast"]:
         if data.get("ai_agent") not in discover_agents(hass):
             return {"ai_agent":"ai_agent_required"}
@@ -58,7 +63,7 @@ async def validate_settings(hass, state, data):
     return {}
 
 class GasPriceForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    VERSION=2
+    VERSION=3
     def __init__(self):
         self.state=None
         self.metro=None

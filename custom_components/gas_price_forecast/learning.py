@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from statistics import mean, median
 from collections import Counter
 from copy import deepcopy
+from .const import FUELS
 
 def shift(day, days):
     return (date.fromisoformat(day)+timedelta(days=days)).isoformat()
@@ -103,41 +104,47 @@ def direction(delta, threshold):
     return "rising" if delta>=threshold else "falling" if delta<=-threshold else "stable"
 
 def record_forecasts(ledger, forecasts, observed, day, mode, threshold, now, provider):
-    """One immutable regular-grade forecast per origin/horizon; score exact dates."""
+    """One immutable forecast per fuel, origin and horizon; score exact dates."""
     cutoff=shift(now,-450)
-    ledger={k:v for k,v in ledger.items() if v.get("fuel")=="regular" and v.get("origin","")>=cutoff}
-    local=observed.get("regular",{})
+    ledger={k:v for k,v in ledger.items() if v.get("fuel") in FUELS and v.get("origin","")>=cutoff}
     for record in ledger.values():
-        actual=local.get(record["target"])
-        if record.get("actual_change") is None and record["target"]<=now and actual is not None:
+        target=record.get("target")
+        actual=observed.get(record["fuel"],{}).get(target)
+        if record.get("actual_change") is None and target and target<=now and actual is not None and "origin_price" in record:
             record["actual_change"]=round(actual-record["origin_price"],4)
-    price=local.get(day)
-    if day!=now or price is None:
+    if day!=now:
         return ledger
-    for horizon,pred in forecasts.get("regular",{}).items():
-        key=f"regular:{day}:{horizon}"
-        if key in ledger:
+    for fuel,predictions in forecasts.items():
+        price=observed.get(fuel,{}).get(day)
+        if fuel not in FUELS or price is None:
             continue
-        ledger[key]={"fuel":"regular","origin":day,"target":pred["date"],"horizon":horizon,
-                     "origin_price":price,"predicted_change":pred["change"],
-                     "candidate_changes":pred.get("candidate_changes",{}),
-                     "method":pred["method"],"data_mode":mode,"threshold":threshold,
-                     "provider":provider,"actual_change":None,"prediction":deepcopy(pred)}
+        for horizon,pred in predictions.items():
+            key=f"{fuel}:{day}:{horizon}"
+            if key in ledger:
+                continue
+            fuel_mode=mode.get(fuel,"local_only") if isinstance(mode,dict) else mode
+            ledger[key]={"fuel":fuel,"origin":day,"target":pred["date"],"horizon":horizon,
+                         "origin_price":price,"predicted_change":pred["change"],
+                         "candidate_changes":pred.get("candidate_changes",{}),
+                         "method":pred["method"],"data_mode":fuel_mode,"threshold":threshold,
+                         "provider":provider,"actual_change":None,"prediction":deepcopy(pred)}
     return ledger
 
 def evaluate_ledger(ledger, day, provider, mode, threshold):
-    """Regular model performance and residuals grouped by horizon; no future actuals."""
+    """Model performance and residuals grouped independently by fuel and horizon."""
     groups={}
     cutoff=shift(day,-180)
     for r in ledger.values():
+        fuel=r.get("fuel")
+        fuel_mode=mode.get(fuel,"local_only") if isinstance(mode,dict) else mode
         actual=r.get("actual_change")
-        if (r.get("fuel")!="regular" or actual is None or r.get("target","")>day or r.get("provider")!=provider
-                or r.get("data_mode")!=mode or r.get("threshold")!=threshold
+        if (fuel not in FUELS or actual is None or r.get("target","")>day or r.get("provider")!=provider
+                or r.get("data_mode")!=fuel_mode or r.get("threshold")!=threshold
                 or r.get("origin","")<cutoff):
             continue
-        groups.setdefault(r["horizon"],[]).append(r)
+        groups.setdefault((fuel,r["horizon"]),[]).append(r)
     result={}
-    for h,records in groups.items():
+    for (fuel,h),records in groups.items():
         records=sorted(records,key=lambda r:r["origin"])
         residuals=[r["actual_change"]-r["predicted_change"] for r in records]
         validated=[r for r in records if r.get("method")!="provisional"]
@@ -146,9 +153,9 @@ def evaluate_ledger(ledger, day, provider, mode, threshold):
         for r in validated:
             for m,v in r.get("candidate_changes",{}).items():
                 model_errors.setdefault(m,[]).append(abs(r["actual_change"]-v))
-        result[h]={"count":len(records),"validated_count":len(validated),
+        result.setdefault(fuel,{})[h]={"count":len(records),"validated_count":len(validated),
             "mae":round(mean(abs(x) for x in residuals),4),
             "direction_accuracy":round(100*mean(direction(r["actual_change"],threshold)==direction(r["predicted_change"],threshold) for r in records),1),
             "model_mae":{m:mean(values) for m,values in model_errors.items() if len(values)>=12 and len(values)==len(validated)},
             "validated_residuals":validated_residuals[-90:]}
-    return {"regular":result} if result else {}
+    return result

@@ -18,7 +18,7 @@ if "gas_price_forecast" not in sys.modules:
 
 from gas_price_forecast.ai import (EASTERN, scheduled_at, next_run, parse_research,
     signals, learn_weights, overlay, daily_assistance, discover_agents, research)
-from gas_price_forecast.database import HistoryDatabase, _SCHEMA
+from gas_price_forecast.database import HistoryDatabase, _SCHEMA, _AI_SCHEMA
 from gas_price_forecast.const import DEFAULTS
 
 DAY="2027-01-01"
@@ -45,6 +45,16 @@ class AIForecastTests(unittest.TestCase):
         self.assertEqual(scheduled_at(winter,"09:15").hour,9)
         # Noon Eastern remains noon across the spring daylight saving change.
         self.assertEqual(next_run(datetime(2027,3,13,20,tzinfo=timezone.utc),"12:30:00"),datetime(2027,3,14,16,30,tzinfo=timezone.utc))
+
+    def test_fuel_specific_signals_and_legacy_reports(self):
+        diesel={**parse_research(report(fuel_types=["diesel"]),DAY),"day":DAY}
+        self.assertEqual(signals(diesel,DAY,"diesel")["1"],.1)
+        self.assertEqual(signals(diesel,DAY,"regular")["1"],0)
+        gasoline={**parse_research(report(fuel_types=["gasoline"]),DAY),"day":DAY}
+        self.assertEqual(signals(gasoline,DAY,"premium")["1"],.1)
+        self.assertEqual(signals(gasoline,DAY,"diesel")["1"],0)
+        legacy={**parse_research(report(),DAY),"day":DAY}
+        self.assertEqual(signals(legacy,DAY,"midgrade")["1"],0)
 
     def test_url_variants_cannot_amplify_a_report(self):
         original=report()
@@ -160,6 +170,29 @@ class AIDatabaseTests(unittest.TestCase):
         old.remove("other",False)
         self.assertFalse(path.exists())
 
+    def test_v2_migration_preserves_regular_ai_trial_and_separates_new_fuels(self):
+        path=self.path.parent/"v2.db"
+        with sqlite3.connect(path) as con:
+            con.executescript(_SCHEMA)
+            con.executescript(_AI_SCHEMA)
+            con.execute("PRAGMA user_version=2")
+            con.execute("INSERT INTO locations VALUES('entry',NULL)")
+            con.execute("INSERT INTO prices VALUES('entry',?,3.1,3.1)",(DAY,))
+            con.execute("INSERT INTO ai_trials VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("entry",DAY,"1",AGENT,"eia","market",.05,"2027-01-02",3.1,0,.1,0,0,None))
+        db=HistoryDatabase(path)
+        state=db.load_or_migrate("entry","eia",None,date.fromisoformat(DAY))
+        self.assertEqual(state["observed"]["regular"][DAY],3.1)
+        trial={"1":{"target":"2027-01-02","origin_price":4.0,"baseline_change":0,
+                    "candidate_change":.1,"applied_change":0,"weight":0}}
+        db.record_ai_trials("entry",DAY,AGENT,"eia","market",.05,trial,"diesel")
+        self.assertEqual(db.ai_feedback("entry","2027-01-02",{"2027-01-02":4.2},AGENT,"eia","market",.05,"diesel")[0]["actual_change"],.2)
+        self.assertEqual(db.ai_feedback("entry","2027-01-02",{},AGENT,"eia","market",.05),[])
+        self.assertEqual(db.ai_feedback("entry","2027-01-02",{"2027-01-02":3.05},AGENT,"eia","market",.05)[0]["actual_change"],-.05)
+        with sqlite3.connect(path) as con:
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],3)
+            self.assertEqual(con.execute("SELECT fuel,actual_change FROM ai_trials ORDER BY fuel").fetchall(),[("diesel",.2),("regular",-.05)])
+
     def test_claim_and_trial_immutable_after_restart(self):
         self.assertTrue(self.db.claim_ai("columbus",DAY,AGENT))
         other=HistoryDatabase(self.path)
@@ -202,6 +235,17 @@ class DailyAnalysisTests(unittest.IsolatedAsyncioTestCase):
             with sqlite3.connect(self.path) as con:
                 self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_daily").fetchone()[0],1)
                 self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_trials").fetchone()[0],1)
+
+    async def test_one_daily_ai_request_for_all_fuels(self):
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        cfg={**CFG,"fuels":["regular","premium","diesel"]}
+        with patch("gas_price_forecast.ai.discover_agents",return_value={AGENT:{"available":True,"provider":"OpenAI"}}),patch("gas_price_forecast.ai.research",new=AsyncMock(return_value=parse_research(report(fuel_types=["gasoline","diesel"]),DAY))) as ask:
+            for fuel in cfg["fuels"]:
+                await daily_assistance(self.hass,self.db,"columbus",cfg,BASE,{DAY:3.0},DAY,"market",after,fuel)
+            ask.assert_awaited_once()
+        with sqlite3.connect(self.path) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_daily").fetchone()[0],1)
+            self.assertEqual(con.execute("SELECT DISTINCT fuel FROM ai_trials ORDER BY fuel").fetchall(),[("diesel",),("premium",),("regular",)])
 
     async def test_disabled_and_failure_fallback_and_no_duplicate(self):
         after=datetime(2027,1,1,18,tzinfo=timezone.utc)
