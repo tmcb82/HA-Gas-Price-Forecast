@@ -8,7 +8,7 @@ Gas Price Forecast brings AAA's average fuel prices for your state or metropolit
 
 The integration provides price forecasts, refueling recommendations and historical tracking through native Home Assistant entities. Purpose-specific Material Design Icons reflect forecast direction, refueling recommendations, data collection and market-source connectivity consistently across all selected grades. You can use those entities in your own dashboards, notifications and automations.
 
-**Choose your fuel grades:** Regular unleaded, Mid-Grade, Premium (High-Grade) and Diesel. Select any combination during setup or change it later under Configure. Each selected fuel has its own retail price, forecasts, confidence and learning history. Regular is selected by default. No custom dashboard card or YAML configuration is required.
+**Choose your fuel grades:** Regular unleaded, Mid-Grade, Premium and Diesel. Select any combination during setup or change it later under Configure. Each selected fuel has its own retail price, forecasts, confidence and learning history. Regular is selected by default. No custom dashboard card or YAML configuration is required.
 
 ## Installation
 
@@ -58,7 +58,7 @@ Add another integration instance to monitor a different location. Change an exis
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| Fuel grades | Regular | Select any combination of Regular, Mid-Grade, Premium (High-Grade) and Diesel. |
+| Fuel grades | Regular | Select any combination of Regular, Mid-Grade, Premium and Diesel. |
 | Enable forecasts | On | Enable price predictions, market monitoring and refueling guidance. Turn off for AAA price monitoring only. |
 | Market data provider | EIA | Choose EIA, FRED or Trading Economics. |
 | EIA API key | Optional | Use a free registered EIA key for authenticated data requests. |

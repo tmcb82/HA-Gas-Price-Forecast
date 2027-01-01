@@ -19,7 +19,7 @@ def settings_schema(values,hass):
     if selected not in agents:
         agents[selected]="Previously selected agent (not currently eligible)"
     return vol.Schema({
-        vol.Required("fuels",default=list(selected_fuels(values))):select({**FUELS,"premium":"Premium (High-Grade)"},multiple=True),
+        vol.Required("fuels",default=list(selected_fuels(values))):select(FUELS,multiple=True),
         vol.Required("forecast",default=values["forecast"]):bool,
         vol.Required("provider",default=values["provider"]):select({"eia":"EIA (free; optional API key)","fred":"FRED (free API key)","trading_economics":"Trading Economics (API subscription)"}),
         vol.Optional("api_key",default=values.get("api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
