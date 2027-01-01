@@ -181,6 +181,4 @@ Check the **Data source status** entity under **Developer Tools → States** for
 
 Forecasts are experimental estimates of regional averages, not predictions of individual station prices or guaranteed savings. Unexpected supply interruptions, market shocks, taxes, and local pricing decisions can cause actual prices to differ significantly. Empirical confidence and forecast intervals reflect historical testing rather than guaranteed accuracy.
 
-The current version has passed 64 standalone automated tests, including source parsing, fallback behavior, forecast calculations, and sensor presentation. Full live Home Assistant and HACS installation testing remains pending. Trading Economics has been tested with representative response fixtures rather than a live subscribed account.
-
 This independent integration is not affiliated with AAA, OPIS, EIA, the Federal Reserve Bank of St. Louis, or Trading Economics. Users are responsible for complying with the applicable data-source access and subscription terms. Source access controls are not bypassed.
