@@ -3,6 +3,7 @@ from homeassistant.const import Platform
 from homeassistant.helpers import entity_registry as er
 from .const import DOMAIN
 from .coordinator import GasCoordinator
+from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME
 
 PLATFORMS=[Platform.SENSOR,Platform.BUTTON]
 SHARED_ENTITY_KEYS={"action","days_until_increase","expected_increase","source_status","oil","wholesale","supply","eia_test"}
@@ -39,10 +40,24 @@ async def async_reload_entry(hass,entry):
 
 async def async_unload_entry(hass,entry):
     if await hass.config_entries.async_unload_platforms(entry,PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
+        coordinator=hass.data[DOMAIN].pop(entry.entry_id)
+        await coordinator.async_shutdown()
+        await hass.async_add_executor_job(coordinator.database.close)
         return True
     return False
 
 async def async_remove_entry(hass,entry):
     from homeassistant.helpers.storage import Store
+    coordinator=hass.data.get(DOMAIN,{}).get(entry.entry_id)
+    if coordinator:
+        await coordinator.async_shutdown()
+        await hass.async_add_executor_job(coordinator.database.close)
+    database=HistoryDatabase(hass.config.path(DATABASE_DIRECTORY,DATABASE_FILENAME))
+    def other_entries():
+        return any(e.entry_id!=entry.entry_id for e in hass.config_entries.async_entries(DOMAIN))
+    await hass.async_add_executor_job(database.remove,entry.entry_id,other_entries())
+    # Recheck after the executor returns in case another location was removed
+    # concurrently while this operation was pending.
+    if not other_entries():
+        await hass.async_add_executor_job(database.remove,entry.entry_id,False)
     await Store(hass,1,f"{DOMAIN}.{entry.entry_id}").async_remove()

@@ -9,8 +9,9 @@ from homeassistant.helpers.storage import Store
 from .const import DOMAIN, DEFAULTS, ADVANCED_MARKET_KINDS, PADD
 from .sources import aaa, markets, error_message, probe_eia_api, advanced_markets, advanced_series
 from .forecast import shift
-from .engine import ForecastCache, active_market, refueling_recommendation, regular_storage, merge_market_observations
+from .engine import ForecastCache, active_market, refueling_recommendation, merge_market_observations
 from .learning import record_forecasts, evaluate_ledger
+from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME, WORKING_DAYS
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.entry=entry
         self.session=async_get_clientsession(hass)
         self.store=Store(hass,1,f"{DOMAIN}.{entry.entry_id}")
+        self.database=HistoryDatabase(hass.config.path(DATABASE_DIRECTORY,DATABASE_FILENAME))
         self.history={}
         self.observed={}
         self.forecast_ledger={}
@@ -45,10 +47,13 @@ class GasCoordinator(DataUpdateCoordinator):
             self.async_update_listeners()
 
     async def async_load(self):
-        previous=await self.store.async_load() or {}
-        saved=regular_storage(previous)
-        if previous and saved!=previous:
-            await self.store.async_save(saved)
+        previous=await self.store.async_load()
+        today=datetime.now(ZoneInfo("America/New_York")).date()
+        saved=await self.hass.async_add_executor_job(self.database.load_or_migrate,self.entry.entry_id,self.config["provider"],previous,today)
+        # The import commits before the legacy store is removed. A failed import
+        # leaves the previous file untouched for a retry.
+        if previous is not None:
+            await self.store.async_remove()
         self.history=saved.get("history",{})
         self.cached=saved.get("cached")
         self.observed=saved.get("observed",{})
@@ -64,7 +69,7 @@ class GasCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         cfg=self.config
         now=datetime.now(ZoneInfo("America/New_York")).date().isoformat()
-        cutoff=shift(now,-450)
+        cutoff=shift(now,-WORKING_DAYS)
         aaa_error=None
         async def get_aaa():
             return await aaa(self.session,cfg["state"],self.hass.async_add_executor_job)
@@ -110,6 +115,7 @@ class GasCoordinator(DataUpdateCoordinator):
                 self.advanced_errors={"advanced_market":error_message(exc)}
         self.observed={"regular":{d:v for d,v in self.observed.get("regular",{}).items() if cutoff<=d<=now}}
         self.history={"regular":{d:v for d,v in self.history.get("regular",{}).items() if cutoff<=d<=now}}
+        archive_market=self.market
         self.market={kind:{d:v for d,v in series.items() if cutoff<=d<=now} for kind,series in self.market.items()}
         latest,active,states,mode=active_market(self.market,cfg,now,self.market_sources)
         if not cfg["forecast"]:
@@ -142,7 +148,8 @@ class GasCoordinator(DataUpdateCoordinator):
         advanced_status={kind:advanced_observations.get(kind,{}).get("status","missing") for kind in ADVANCED_MARKET_KINDS} if cfg.get("advanced_market",True) else {}
         # A temporary feed failure must not require waiting the full normal polling interval.
         self.update_interval=timedelta(hours=1 if cfg["forecast"] and any(v!="available" for v in states.values()) else cfg["refresh_hours"])
-        await self.store.async_save({"history":self.history,"market":self.market,"cached":self.cached,"provider":cfg["provider"],"market_sources":self.market_sources,"observed":self.observed,"forecast_ledger":self.forecast_ledger,"advanced_checked":self.advanced_checked,"advanced_errors":self.advanced_errors})
+        storage_counts=await self.hass.async_add_executor_job(self.database.save,self.entry.entry_id,cfg["provider"],
+            {"history":self.history,"market":archive_market,"cached":self.cached,"market_sources":self.market_sources,"observed":self.observed,"forecast_ledger":self.forecast_ledger,"advanced_checked":self.advanced_checked,"advanced_errors":self.advanced_errors},date.fromisoformat(now))
         return {"day":day,"prices":self.cached["prices"],"forecasts":forecasts,"latest":latest,
                 "aaa_error":aaa_error,"market_error":self.market_error,"local_stale":local_stale,
-                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"history_days":{"regular":len(self.history.get("regular",{}))},"performance":performance,"recommendation":recommendation,"recommendation_fuel":"regular","advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}
+                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"storage_counts":storage_counts,"history_days":{"regular":len(self.history.get("regular",{}))},"performance":performance,"recommendation":recommendation,"recommendation_fuel":"regular","advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}

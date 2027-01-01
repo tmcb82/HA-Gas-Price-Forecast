@@ -251,4 +251,5 @@ class SourceStatusSensor(GasEntity,SensorEntity):
                 "advanced_market_errors":self.data.get("advanced_errors",{}),
                 "advanced_market_checked":self.data.get("advanced_checked"),
                 "forecast_mode":self.data.get("forecast_mode"),
-                "last_checked":self.data.get("updated_at")}
+                "last_checked":self.data.get("updated_at"),
+                "history_storage":self.data.get("storage_counts",{})}

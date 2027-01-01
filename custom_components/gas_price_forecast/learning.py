@@ -2,6 +2,7 @@
 from datetime import date, timedelta
 from statistics import mean, median
 from collections import Counter
+from copy import deepcopy
 
 def shift(day, days):
     return (date.fromisoformat(day)+timedelta(days=days)).isoformat()
@@ -121,7 +122,7 @@ def record_forecasts(ledger, forecasts, observed, day, mode, threshold, now, pro
                      "origin_price":price,"predicted_change":pred["change"],
                      "candidate_changes":pred.get("candidate_changes",{}),
                      "method":pred["method"],"data_mode":mode,"threshold":threshold,
-                     "provider":provider,"actual_change":None}
+                     "provider":provider,"actual_change":None,"prediction":deepcopy(pred)}
     return ledger
 
 def evaluate_ledger(ledger, day, provider, mode, threshold):

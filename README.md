@@ -17,6 +17,7 @@ Everything is configured through the Home Assistant interface. No YAML, separate
 - **Multi-horizon forecasts:** See estimated fuel prices for the next 1, 3, 7, and 14 days.
 - **Price-change predictions:** Identify expected increases, decreases, price trends, estimated changes, and the next significant change date.
 - **Refueling guidance:** Get a recommended action, the estimated number of days until a price increase, and the expected amount of that increase.
+- **Independent SQLite history:** Retain local price and forecast learning records beyond Home Assistant Recorder's retention period.
 - **Adaptive forecasting:** Evaluate multiple prediction models against actual observations and learn from local price cycles and completed forecasts.
 - **Market monitoring:** Track crude oil, wholesale gasoline, and regional gasoline inventories, with optional supplemental market indicators.
 - **Data-source resilience:** Use supported fallback sources and continue with explicitly provisional local forecasts when market data is unavailable.
@@ -71,7 +72,7 @@ Additional forecasting indicators, model weights, local cycle estimates, validat
 
 Gas Price Forecast combines local observations with market signals. It does not predict prices at individual gas stations.
 
-1. **Collect local history.** The integration stores daily AAA observations for each configured location and retains up to 450 days of price history. AAA's yesterday and week-ago comparisons help seed the initial history; missing daily prices are not invented.
+1. **Collect local history.** The integration archives daily AAA observations for each configured location in SQLite indefinitely. Forecast computation loads a bounded recent window of up to 450 days, so the archive does not slow down model training. AAA's yesterday and week-ago comparisons help seed the initial history; missing daily prices are not invented.
 2. **Analyze market conditions.** Crude oil, wholesale gasoline, inventory levels, regional retail prices, refinery activity, and national gasoline demand are considered when available. The model also considers local price momentum, market-to-retail price spreads, day of week, season, and holidays.
 3. **Identify local price cycles.** Completed price cycles help estimate typical price jumps, periods of decline, and the likelihood of another increase.
 4. **Evaluate prediction models.** Persistence (no change), momentum, cycle analysis, and regularized regression compete in chronological testing. Models are compared against a no-change baseline, with a separate historical holdout used for evaluation.
@@ -154,6 +155,22 @@ AAA normally publishes one average per day, whereas market data follows its own 
 Use **Configure** to change options later, or add another integration instance for a different location. To update, download the new version through HACS and restart Home Assistant without removing the existing integration entry; removing an entry deletes its saved forecast history.
 
 **Upgrading from 2.x:** Version 3.0.0 tracks regular gasoline exclusively. Existing regular entity IDs, settings, and saved regular forecasts are retained. Obsolete fuel-grade entities and integration-managed non-regular history are removed during setup; Home Assistant Recorder history is not explicitly purged. Back up your Home Assistant configuration before updating if you need the previous data.
+
+## Historical data and SQLite storage
+
+The integration stores its own SQLite 3 database at `/config/gas_price_forecast/gas_price_forecast.db` (relative to the Home Assistant configuration directory). The database is independent of Home Assistant Recorder, requires no additional dependencies, and survives HACS updates, restarts, and integration reloads.
+
+| Archived data | Retention |
+| --- | --- |
+| Regular gasoline prices and directly observed daily price changes | Indefinite |
+| Issued forecasts, model details, and completed forecast outcomes | Indefinite |
+| Crude oil, wholesale gasoline, inventories, and supplemental market observations | Five years |
+
+Daily changes are calculated from consecutive directly observed AAA prices through the SQLite `daily_price_changes` view; missing prices are never interpolated. The database retains available records only, not historical data lost before the upgrade. Existing history and learning records migrate automatically from the integration's previous Home Assistant storage file. The previous file is removed only after the database transaction succeeds.
+
+The existing forecasting and live-learning windows are unchanged (up to 450 days of working history, with the model's existing training and evaluation limits). The archive stores longer-term data without loading it all into memory. The **Data source status** sensor includes `history_storage` counts for the archived observations and forecasts.
+
+Removing a configured location in **Settings → Devices & services** deletes that location's database records. Removing the last location deletes the database and its associated SQLite files. Remove the integration's configured entries before uninstalling the code through HACS so Home Assistant can run the cleanup hook. Removing the integration does not purge Home Assistant Recorder or existing backups.
 
 ## Automations
 
