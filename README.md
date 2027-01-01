@@ -1,6 +1,8 @@
 # Gas Price Forecast
 
-**A Home Assistant integration that tracks local regular gasoline prices and forecasts potential increases and decreases.**
+**A Home Assistant integration exclusively for tracking regular-grade gasoline prices and forecasting potential increases and decreases.**
+
+> **Regular-grade fuel only:** This integration monitors and predicts regular unleaded gasoline prices. Midgrade, premium, and diesel are not supported.
 
 Gas Price Forecast brings average regular gasoline prices from AAA into Home Assistant for your selected U.S. state or metropolitan area. It combines local price history with crude oil prices, wholesale gasoline prices, regional fuel inventories, and other market indicators to estimate how prices may change over the next 1, 3, 7, and 14 days.
 
@@ -10,7 +12,7 @@ Everything is configured through the Home Assistant interface. No YAML, separate
 
 ## Features
 
-- **Local fuel prices:** Select any of the 50 U.S. states or Washington, DC, then choose an AAA metropolitan area or the statewide average.
+- **Local regular-grade gasoline prices:** Select any of the 50 U.S. states or Washington, DC, then choose an AAA metropolitan area or the statewide average.
 - **Historical comparisons:** View current prices alongside yesterday, last week, last month, and last year's averages, when available.
 - **Multi-horizon forecasts:** See estimated fuel prices for the next 1, 3, 7, and 14 days.
 - **Price-change predictions:** Identify expected increases, decreases, price trends, estimated changes, and the next significant change date.
