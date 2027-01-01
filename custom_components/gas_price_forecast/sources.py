@@ -7,7 +7,7 @@ import asyncio
 import csv
 import json as jsonlib
 import io
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 
 from .const import STATEWIDE, PADD
 
@@ -15,7 +15,7 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/3.2.0 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.2.1 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -211,25 +211,6 @@ async def fred_api(session, series, executor, key, today=None):
     }, json=True, timeout=25)
     return await executor(parse_fred_api, payload, today)
 
-def parse_eia_stock_summary(html):
-    for _,table in Tables(html).tables:
-        dates = {}
-        for row in table:
-            candidate = {}
-            for i, cell in enumerate(row):
-                try:
-                    candidate[i] = datetime.strptime(cell, "%m/%d/%y").date().isoformat()
-                except ValueError:
-                    pass
-            if len(candidate) >= 3:
-                dates = candidate
-            if dates and row and row[0].strip().lower() == "total motor gasoline":
-                data = {d:number(row[i]) for i,d in dates.items() if i < len(row)}
-                data = {d:v for d,v in data.items() if v is not None and v > 0}
-                if data:
-                    return data
-    raise SourceError("EIA regional summary missing")
-
 def error_message(error):
     # Only SourceError messages created locally are safe for logs, never raw URLs or keys.
     return str(error) if isinstance(error, SourceError) else type(error).__name__
@@ -258,22 +239,61 @@ def eia_http_detail(body, content_type):
         return "HTML denial page (not an API key error response)"
     return "Non-JSON response"
 
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+CREDENTIAL_PARAMS = frozenset({"api_key","c"})
+
+async def _read_bounded(response):
+    """Limit decompressed bytes too, even if Content-Length is absent or small."""
+    body=bytearray()
+    async for chunk in response.content.iter_chunked(65536):
+        if len(body)+len(chunk)>MAX_RESPONSE_BYTES:
+            raise SourceError("Source response exceeds size limit")
+        body.extend(chunk)
+    return body
+
 async def fetch(session, url, params=None, json=False, accept=None, timeout=20):
-    host = urlsplit(url).hostname
-    user_agent = EIA_USER_AGENT if host in ("api.eia.gov", "www.eia.gov", "ir.eia.gov") else "HomeAssistant-GasPriceForecast/1.0"
+    origin=urlsplit(url)
+    host=origin.hostname
+    if origin.scheme!="https" or origin.username is not None or origin.password is not None or origin.port not in (None,443):
+        raise SourceError("Refused insecure source URL")
+    user_agent=EIA_USER_AGENT if host in ("api.eia.gov","www.eia.gov","ir.eia.gov") else "HomeAssistant-GasPriceForecast/1.0"
+    headers={"User-Agent":user_agent,"Accept":accept or ("application/json" if json else "text/html, */*;q=0.8")}
+    credentialed=bool(params and CREDENTIAL_PARAMS.intersection(params))
+    # Public sources may redirect within their own official host family.
+    families=({"eia.gov","www.eia.gov","ir.eia.gov"},
+              {"gasprices.aaa.com","www.gasprices.aaa.com"},
+              {"fred.stlouisfed.org"})
+    allowed=next((family for family in families if host in family),{host})
     try:
-        async with session.get(url, params=params, timeout=timeout, headers={"User-Agent": user_agent, "Accept": accept or ("application/json" if json else "text/html, */*;q=0.8")}) as response:
-            if response.status != 200:
-                message=f"{host}: HTTP {response.status}"
-                if host=="api.eia.gov":
-                    try:
-                        body=await response.content.read(8192)
-                        detail=eia_http_detail(body,response.headers.get("Content-Type",""))
-                        message+=f" ({detail})"
-                    except Exception:
-                        message+=" (response detail unavailable)"
-                raise SourceError(message)
-            return await response.json(content_type=None) if json else await response.text()
+        async with asyncio.timeout(timeout):
+            for hop in range(4):
+                async with session.get(url,params=params,timeout=timeout,allow_redirects=False,headers=headers) as response:
+                    if response.status in (301,302,303,307,308):
+                        location=response.headers.get("Location","")
+                        target=urljoin(str(response.url),location)
+                        parsed=urlsplit(target)
+                        if (credentialed or hop==3 or not location or "\\" in location or
+                            any(ord(c)<32 or ord(c)==127 for c in location) or
+                            parsed.scheme!="https" or parsed.hostname not in allowed or
+                            parsed.username is not None or parsed.password is not None or
+                            parsed.port not in (None,443)):
+                            raise SourceError(f"{host}: refused redirect")
+                        url=target
+                        params=None
+                        continue
+                    if response.status!=200:
+                        message=f"{host}: HTTP {response.status}"
+                        if host=="api.eia.gov":
+                            try:
+                                body=await response.content.read(8192)
+                                message+=f" ({eia_http_detail(body,response.headers.get('Content-Type',''))})"
+                            except Exception:
+                                message+=" (response detail unavailable)"
+                        raise SourceError(message)
+                    body=await _read_bounded(response)
+                    if json:
+                        return await asyncio.to_thread(jsonlib.loads,body)
+                    return body.decode(response.charset or "utf-8")
     except SourceError:
         raise
     except Exception as exc:

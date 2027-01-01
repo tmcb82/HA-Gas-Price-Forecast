@@ -46,6 +46,14 @@ class AIForecastTests(unittest.TestCase):
         # Noon Eastern remains noon across the spring daylight saving change.
         self.assertEqual(next_run(datetime(2027,3,13,20,tzinfo=timezone.utc),"12:30:00"),datetime(2027,3,14,16,30,tzinfo=timezone.utc))
 
+    def test_url_variants_cannot_amplify_a_report(self):
+        original=report()
+        original["events"].append({**original["events"][0],"title":"Duplicate outage",
+            "sources":[{"url":"https://www.eia.gov/test-report?tracking=1#ref","published":DAY}]})
+        self.assertEqual(len(parse_research(original,DAY)["events"]),1)
+        for url in ("https://www.eia.gov/\narticle","https://www.eia.gov/ article","https://www.eia.gov/\\article"):
+            self.assertEqual(parse_research(report(sources=[{"url":url,"published":DAY}]),DAY)["events"],[])
+
     def test_source_screening_dates_domains_duplicates_and_search(self):
         valid=parse_research(json.dumps(report()),DAY)
         self.assertEqual(valid["status"],"complete")
@@ -111,14 +119,15 @@ class AIDiscoveryTests(unittest.TestCase):
                                          config_subentry_id=sub,name=None,original_name=entity)
         entries=[item("ai_task.openai","openai_conversation","a"),item("conversation.gemini","google_generative_ai_conversation","b"),
                  item("conversation.control","anthropic","c"),item("ai_task.nosearch","anthropic","d"),
-                 item("ai_task.other","ollama","e"),item("ai_task.image","openai_conversation","f")]
+                 item("ai_task.other","ollama","e"),item("ai_task.image","openai_conversation","f"),
+                 item("ai_task.tools","anthropic","g"),item("ai_task.badfeature","anthropic","h")]
         registry.entities={e.entity_id:e for e in entries}
         configs={}
         for e,data in zip(entries,[{"web_search":True},{"enable_google_search_tool":True},
-            {"web_search":True,"llm_hass_api":["assist"]},{"web_search":False},{"web_search":True},{"web_search":True}]):
-            configs[e.entity_id]=types.SimpleNamespace(data={},options={},subentries={e.config_subentry_id:types.SimpleNamespace(data=data)})
+            {"web_search":True,"llm_hass_api":["assist"]},{"web_search":False},{"web_search":True},{"web_search":True},{"web_search":True,"llm_hass_api":["assist"]},{"web_search":True}]):
+            configs[e.entity_id]=types.SimpleNamespace(domain=e.platform,data={},options={},subentries={e.config_subentry_id:types.SimpleNamespace(data=data)})
         hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_get_entry=configs.get),
-            states=types.SimpleNamespace(get=lambda e:types.SimpleNamespace(state="unknown",attributes={"supported_features":4 if e.endswith("image") else 1})),
+            states=types.SimpleNamespace(get=lambda e:types.SimpleNamespace(state="unknown",attributes={"supported_features":4 if e.endswith("image") else "invalid" if e.endswith("badfeature") else 1})),
             services=types.SimpleNamespace(has_service=lambda *a:True))
         with patch.dict(sys.modules,{"homeassistant.helpers":helper}):
             self.assertEqual(set(discover_agents(hass)),{"ai_task.openai","conversation.gemini"})
@@ -208,6 +217,15 @@ class DailyAnalysisTests(unittest.IsolatedAsyncioTestCase):
             forecast,info=await self.call(after)
             self.assertEqual(forecast,BASE)
             self.assertEqual(info["status"],"agent_unavailable")
+
+    async def test_changed_agent_permissions_prevent_dispatch(self):
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        eligible={AGENT:{"available":True,"provider":"OpenAI"}}
+        with patch("gas_price_forecast.ai.discover_agents",side_effect=[eligible,{}]),patch("gas_price_forecast.ai.research",new=AsyncMock()) as ask:
+            forecast,info=await self.call(after)
+            self.assertEqual(forecast,BASE)
+            self.assertEqual(info["status"],"analysis_agent_unavailable")
+            ask.assert_not_awaited()
 
     async def test_mature_pairs_enable_bounded_daily_adjustment(self):
         start=date(2026,11,1)

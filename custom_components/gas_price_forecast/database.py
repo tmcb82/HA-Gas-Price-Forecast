@@ -1,5 +1,6 @@
 """SQLite archive for independent, location-scoped history and learning."""
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from datetime import date, timedelta
 import json
 from pathlib import Path
@@ -103,6 +104,7 @@ class HistoryDatabase:
     def __init__(self, path):
         self.path = Path(path)
         self._closed = False
+        self._saved = None
 
     @contextmanager
     def _connection(self):
@@ -120,6 +122,31 @@ class HistoryDatabase:
                 con.commit()
             with con:
                 yield con
+
+    def _delta(self, state, key):
+        """Skip unchanged working rows; retain a snapshot only after commit."""
+        previous=self._saved[1] if self._saved and self._saved[0]==key else {}
+        history=state.get("history",{}).get("regular",{})
+        observed=state.get("observed",{}).get("regular",{})
+        market=state.get("market",{})
+        ledger=state.get("forecast_ledger",{})
+        old_h=previous.get("history",{})
+        old_o=previous.get("observed",{})
+        old_m=previous.get("market",{})
+        old_l=previous.get("ledger",{})
+        days={d for d in history.keys()|observed.keys()
+              if history.get(d)!=old_h.get(d) or observed.get(d)!=old_o.get(d)}
+        changed={k:r for k,r in ledger.items() if old_l.get(k)!=r}
+        delta={**state,
+               "history":{"regular":{d:history[d] for d in days if d in history}},
+               "observed":{"regular":{d:observed[d] for d in days if d in observed}},
+               "market":{k:{d:v for d,v in series.items() if old_m.get(k,{}).get(d)!=v}
+                         for k,series in market.items()},
+               "forecast_ledger":changed}
+        snapshot={"history":dict(history),"observed":dict(observed),
+                  "market":{k:dict(series) for k,series in market.items()},
+                  "ledger":{k:deepcopy(r) if k in changed else old_l[k] for k,r in ledger.items()}}
+        return delta,snapshot
 
     def _write(self, con, entry_id, state, provider, today):
         cached=state.get("cached")
@@ -192,6 +219,7 @@ class HistoryDatabase:
     def load_or_migrate(self, entry_id, provider, legacy, today):
         """Import the old store once, transactionally; subsequent loads prefer SQLite."""
         with _LOCK, self._connection() as con:
+            self._saved=None
             if not con.execute("SELECT 1 FROM locations WHERE entry_id=?",(entry_id,)).fetchone():
                 saved=regular_storage(legacy or {})
                 self._write(con,entry_id,saved,saved.get("provider") or provider,today)
@@ -202,14 +230,17 @@ class HistoryDatabase:
         with _LOCK:
             if self._closed:
                 return {}
+            key=(entry_id,provider,today)
+            delta,snapshot=self._delta(state,key)
             with self._connection() as con:
-                self._write(con,entry_id,state,provider,today)
+                self._write(con,entry_id,delta,provider,today)
                 counts={
                     "price_days":con.execute("SELECT COUNT(*) FROM prices WHERE entry_id=?",(entry_id,)).fetchone()[0],
                     "observed_days":con.execute("SELECT COUNT(*) FROM prices WHERE entry_id=? AND observed_price IS NOT NULL",(entry_id,)).fetchone()[0],
                     "forecast_records":con.execute("SELECT COUNT(*) FROM forecasts WHERE entry_id=?",(entry_id,)).fetchone()[0],
                     "market_observations":con.execute("SELECT COUNT(*) FROM market WHERE entry_id=?",(entry_id,)).fetchone()[0],
                 }
+            self._saved=(key,snapshot)
             # Measure after the transaction commits and its connection closes.
             counts["database_size_bytes"]=self.size_bytes()
             return counts
@@ -289,10 +320,12 @@ class HistoryDatabase:
         """Prevent an unloaded coordinator's in-flight poll from recreating data."""
         with _LOCK:
             self._closed=True
+            self._saved=None
 
     def remove(self, entry_id, other_entries):
         """Delete one location; unlink owned files only after the last location."""
         with _LOCK:
+            self._saved=None
             if self.path.exists():
                 with self._connection() as con:
                     con.execute("PRAGMA secure_delete=ON")

@@ -49,6 +49,37 @@ class DatabaseTests(unittest.TestCase):
         with sqlite3.connect(self.path) as con:
             return con.execute(sql,params).fetchall()
 
+    def test_incremental_saves_keep_mutations_and_next_day_rows(self):
+        state=self.db.load_or_migrate("columbus","eia",legacy(),TODAY)
+        self.db.save("columbus","eia",state,TODAY)
+        delta,_=self.db._delta(state,("columbus","eia",TODAY))
+        self.assertEqual(delta["forecast_ledger"],{})
+        self.assertEqual(delta["history"]["regular"],{})
+        self.assertEqual(delta["market"]["oil"],{})
+        key="regular:2026-12-31:1"
+        state["forecast_ledger"][key]["actual_change"]=.09
+        state["observed"]["regular"]["2026-12-31"]=3.19
+        state["market"]["oil"]["2026-12-31"]=81.1
+        state["history"]["regular"]["2027-01-02"]=3.25
+        self.db.save("columbus","eia",state,TODAY)
+        self.assertEqual(self.query("SELECT observed_price FROM prices WHERE day='2026-12-31'"),[(3.19,)])
+        self.assertEqual(self.query("SELECT value FROM market WHERE day='2026-12-31'"),[(81.1,)])
+        import json
+        self.assertEqual(json.loads(self.query("SELECT record FROM forecasts WHERE forecast_key=?",(key,))[0][0])["actual_change"],.09)
+        self.assertEqual(self.query("SELECT training_price FROM prices WHERE day='2027-01-02'"),[])
+        self.db.save("columbus","eia",state,date(2027,1,2))
+        self.assertEqual(self.query("SELECT training_price FROM prices WHERE day='2027-01-02'"),[(3.25,)])
+
+    def test_failed_save_does_not_advance_snapshot(self):
+        state=self.db.load_or_migrate("columbus","eia",legacy(),TODAY)
+        self.db.save("columbus","eia",state,TODAY)
+        state["history"]["regular"]["2027-01-01"]=3.23
+        with patch.object(self.db,"_write",side_effect=sqlite3.OperationalError("test")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.db.save("columbus","eia",state,TODAY)
+        self.db.save("columbus","eia",state,TODAY)
+        self.assertEqual(self.query("SELECT training_price FROM prices WHERE day='2027-01-01'"),[(3.23,)])
+
     def test_migration_preserves_archive_and_bounded_working_data(self):
         result=self.db.load_or_migrate("columbus","eia",legacy(),TODAY)
         self.assertEqual(result["history"],{"regular":{"2026-12-30":3.02,"2026-12-31":3.18}})

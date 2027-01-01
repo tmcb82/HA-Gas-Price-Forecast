@@ -10,6 +10,8 @@ def shift(day, delta):
     return (date.fromisoformat(day) + timedelta(days=delta)).isoformat()
 
 def recent(series, day, max_age=7):
+    if not series:
+        return None
     for offset in range(max_age+1):
         v = series.get(shift(day,-offset))
         if v is not None:
@@ -17,8 +19,11 @@ def recent(series, day, max_age=7):
     return None
 
 def difference(series, day, lag, max_age=3):
-    a, b = recent(series,day,max_age), recent(series,shift(day,-lag),max_age)
-    return a-b if a is not None and b is not None else None
+    a = recent(series,day,max_age)
+    if a is None:
+        return None
+    b = recent(series,shift(day,-lag),max_age)
+    return a-b if b is not None else None
 
 def clip(x, low, high):
     return max(low, min(high,x))

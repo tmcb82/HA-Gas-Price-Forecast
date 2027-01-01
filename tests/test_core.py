@@ -17,7 +17,7 @@ sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,TREND_STATES,SOURCE_STATUS_STATES
-from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
+from gas_price_forecast.sources import parse_fred,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
 from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation,regular_storage,ForecastCache,merge_market_observations
 
 class SourcesTest(unittest.TestCase):
@@ -103,10 +103,6 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(source)
         self.assertIn("403",warning)
         self.assertIn("timeout",warning)
-
-    def test_stock_summary(self):
-        html="<table><tr><th></th><th>12/11/26</th><th>12/18/26</th><th>12/25/26</th></tr><tr><td><table><tr><td>Total Motor Gasoline</td></tr></table></td><td>49,424</td><td>49,534</td><td>48,831</td></tr></table>"
-        self.assertEqual(parse_eia_stock_summary(html)["2026-12-25"],48831)
 
     def test_market_outage_produces_local_only_forecast(self):
         latest,active,states,mode=active_market({},DEFAULTS,"2026-12-31",{})
@@ -759,5 +755,72 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({e._attr_unique_id for e in entities},{"entry_regular_price","entry_database_size"})
             finally:
                 sys.modules.pop("gas_price_forecast.sensor",None)
+
+
+class NetworkSafetyTests(unittest.IsolatedAsyncioTestCase):
+    def response(self, status=200, body=b'{"value":1}', location=None, url="https://api.eia.gov/test"):
+        from unittest.mock import MagicMock
+        from types import SimpleNamespace
+        async def chunks(_size):
+            for ix in range(0,len(body),4):
+                yield body[ix:ix+4]
+        response=SimpleNamespace(status=status,url=url,charset="utf-8",
+            headers={"Location":location} if location else {},
+            content=SimpleNamespace(iter_chunked=chunks,read=AsyncMock(return_value=body)))
+        ctx=MagicMock()
+        ctx.__aenter__=AsyncMock(return_value=response)
+        ctx.__aexit__=AsyncMock(return_value=False)
+        return ctx
+
+    async def test_api_json_and_credential_redirect_refused(self):
+        from gas_price_forecast.sources import fetch
+        from unittest.mock import Mock
+        session=Mock()
+        session.get.return_value=self.response()
+        self.assertEqual(await fetch(session,"https://api.eia.gov/test",{"api_key":"private"},json=True),{"value":1})
+        self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
+        session.get.reset_mock()
+        session.get.return_value=self.response(302,location="https://evil.example/?api_key=private")
+        with self.assertRaisesRegex(SourceError,"refused redirect") as error:
+            await fetch(session,"https://api.eia.gov/test",{"api_key":"private"},json=True)
+        self.assertNotIn("private",str(error.exception))
+        self.assertEqual(session.get.call_count,1)
+
+    async def test_public_redirect_only_to_official_https_host(self):
+        from gas_price_forecast.sources import fetch
+        from unittest.mock import Mock
+        session=Mock()
+        for target in ("http://www.eia.gov/test","https://127.0.0.1/test","https://www.eia.gov@evil.example/test","https://www.eia.gov:8080/test"):
+            session.get.reset_mock()
+            session.get.return_value=self.response(302,location=target,url="https://www.eia.gov/test")
+            with self.assertRaisesRegex(SourceError,"refused redirect"):
+                await fetch(session,"https://www.eia.gov/test")
+            self.assertEqual(session.get.call_count,1)
+        session.get.side_effect=[self.response(302,location="https://ir.eia.gov/test",url="https://www.eia.gov/test"),
+                                 self.response(body=b"data",url="https://ir.eia.gov/test")]
+        self.assertEqual(await fetch(session,"https://www.eia.gov/test"),"data")
+
+    async def test_redirect_loop_bounded_and_html_error_sanitized(self):
+        from gas_price_forecast.sources import fetch
+        from unittest.mock import Mock
+        session=Mock()
+        session.get.side_effect=[self.response(302,location="/test",url="https://www.eia.gov/test") for _ in range(4)]
+        with self.assertRaisesRegex(SourceError,"refused redirect"):
+            await fetch(session,"https://www.eia.gov/test")
+        self.assertEqual(session.get.call_count,4)
+        session.get.side_effect=None
+        session.get.return_value=self.response(403,body=b"<html>private-api-key</html>")
+        with self.assertRaisesRegex(SourceError,"HTML denial page") as error:
+            await fetch(session,"https://api.eia.gov/test",{"api_key":"private-api-key"})
+        self.assertNotIn("private-api-key",str(error.exception))
+
+    async def test_streaming_response_limit(self):
+        from gas_price_forecast.sources import fetch
+        from unittest.mock import Mock
+        session=Mock()
+        session.get.return_value=self.response(body=b"0123456789")
+        with patch("gas_price_forecast.sources.MAX_RESPONSE_BYTES",8):
+            with self.assertRaisesRegex(SourceError,"size limit"):
+                await fetch(session,"https://api.eia.gov/test")
 
 if __name__=="__main__":unittest.main()
