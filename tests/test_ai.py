@@ -141,6 +141,9 @@ class AIDiscoveryTests(unittest.TestCase):
             services=types.SimpleNamespace(has_service=lambda *a:True))
         with patch.dict(sys.modules,{"homeassistant.helpers":helper}):
             self.assertEqual(set(discover_agents(hass)),{"ai_task.openai","conversation.gemini"})
+            # A read-only-looking subentry must not override parent tool permissions.
+            configs["ai_task.openai"].options={"llm_hass_api":["assist"]}
+            self.assertEqual(set(discover_agents(hass)),{"conversation.gemini"})
 
 
 class AIDatabaseTests(unittest.TestCase):

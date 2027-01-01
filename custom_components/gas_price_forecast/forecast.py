@@ -4,10 +4,7 @@ from statistics import mean
 from math import sin, cos, pi
 
 from .const import HORIZONS
-from .learning import cycle_profile,cycle_probability,cycle_delta,blend,choose_weights,reconcile_weights
-
-def shift(day, delta):
-    return (date.fromisoformat(day) + timedelta(days=delta)).isoformat()
+from .learning import shift,cycle_profile,cycle_probability,cycle_delta,blend,choose_weights,reconcile_weights
 
 def recent(series, day, max_age=7):
     if not series:
@@ -80,12 +77,14 @@ def fit(rows, ridge=3.0):
     a=[[0.0]*(n+1) for _ in range(n)]
     for x,y in rows:
         x=[1.0]+x
-        for i in range(n):
-            a[i][-1]+=x[i]*y
-            # The normal-equations matrix is symmetric. Accumulate each
-            # product once, then mirror it before solving.
+        for i,xi in enumerate(x):
+            if not xi:
+                continue
+            row=a[i]
+            row[-1]+=xi*y
+            # Sparse/missing features contribute zero. Keep the same sum order.
             for j in range(i,n):
-                a[i][j]+=x[i]*x[j]
+                row[j]+=xi*x[j]
     for i in range(n):
         for j in range(i):
             a[i][j]=a[j][i]

@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 from copy import deepcopy
 from datetime import date, timedelta
 import json
+import os
 from pathlib import Path
 import sqlite3
 from threading import RLock
@@ -164,7 +165,15 @@ class HistoryDatabase:
 
     @contextmanager
     def _connection(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Create new history files with owner-only permissions. Preserve the
+        # permissions of existing files (which may be managed by the host).
+        try:
+            fd=os.open(self.path, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
         with closing(sqlite3.connect(self.path, timeout=30)) as con:
             con.execute("PRAGMA foreign_keys=ON")
             version=con.execute("PRAGMA user_version").fetchone()[0]
@@ -183,10 +192,16 @@ class HistoryDatabase:
 
     def _delta(self, state, key):
         """Skip unchanged working rows; retain a snapshot only after commit."""
-        previous=self._saved[1] if self._saved and self._saved[0]==key else {}
-        history=state.get("history",{})
-        observed=state.get("observed",{})
-        market=state.get("market",{})
+        # Remember only rows that could have been committed. This permits
+        # incremental updates across midnight without dropping future-dated
+        # observations when their date eventually becomes current.
+        today=key[2]
+        end=today.isoformat()
+        start=_market_cutoff(today)
+        previous=self._saved[1] if self._saved and self._saved[0][:2]==key[:2] and self._saved[0][2]<=today else {}
+        history={f:{d:v for d,v in rows.items() if d<=end} for f,rows in state.get("history",{}).items()}
+        observed={f:{d:v for d,v in rows.items() if d<=end} for f,rows in state.get("observed",{}).items()}
+        market={k:{d:v for d,v in rows.items() if start<=d<=end} for k,rows in state.get("market",{}).items()}
         ledger=state.get("forecast_ledger",{})
         old_h=previous.get("history",{})
         old_o=previous.get("observed",{})
@@ -204,8 +219,7 @@ class HistoryDatabase:
                "market":{k:{d:v for d,v in series.items() if old_m.get(k,{}).get(d)!=v}
                          for k,series in market.items()},
                "forecast_ledger":changed}
-        snapshot={"history":{f:dict(v) for f,v in history.items()},"observed":{f:dict(v) for f,v in observed.items()},
-                  "market":{k:dict(series) for k,series in market.items()},
+        snapshot={"history":history,"observed":observed,"market":market,
                   "ledger":{k:deepcopy(r) if k in changed else old_l[k] for k,r in ledger.items()}}
         return delta,snapshot
 
@@ -216,9 +230,10 @@ class HistoryDatabase:
             WHERE cached IS NOT excluded.cached""",(entry_id,_json(cached)))
         history=state.get("history",{})
         observed=state.get("observed",{})
+        end=today.isoformat()
         prices=((entry_id,day,history.get(fuel,{}).get(day),observed.get(fuel,{}).get(day),fuel)
                 for fuel in history.keys()|observed.keys() if fuel in FUELS
-                for day in history.get(fuel,{}).keys()|observed.get(fuel,{}).keys() if day<=today.isoformat())
+                for day in history.get(fuel,{}).keys()|observed.get(fuel,{}).keys() if day<=end)
         con.executemany("""INSERT INTO prices(entry_id,day,training_price,observed_price,fuel) VALUES(?,?,?,?,?)
             ON CONFLICT(entry_id,fuel,day) DO UPDATE SET
             training_price=COALESCE(excluded.training_price,prices.training_price),
@@ -228,7 +243,7 @@ class HistoryDatabase:
         market_cutoff=_market_cutoff(today)
         observations=((entry_id,provider,kind,day,value)
                       for kind,series in state.get("market",{}).items()
-                      for day,value in series.items() if market_cutoff<=day<=today.isoformat())
+                      for day,value in series.items() if market_cutoff<=day<=end)
         con.executemany("""INSERT INTO market VALUES(?,?,?,?,?)
             ON CONFLICT(entry_id,provider,kind,day) DO UPDATE SET value=excluded.value
             WHERE value IS NOT excluded.value""",observations)

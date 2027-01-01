@@ -66,8 +66,24 @@ class DatabaseTests(unittest.TestCase):
         import json
         self.assertEqual(json.loads(self.query("SELECT record FROM forecasts WHERE forecast_key=?",(key,))[0][0])["actual_change"],.09)
         self.assertEqual(self.query("SELECT training_price FROM prices WHERE day='2027-01-02'"),[])
+        state["market"]["oil"]["2027-01-02"]=81.5
+        delta,_=self.db._delta(state,("columbus","eia",date(2027,1,2)))
+        self.assertEqual(delta["forecast_ledger"],{})
+        self.assertEqual(delta["history"]["regular"],{"2027-01-02":3.25})
+        self.assertEqual(delta["market"]["oil"],{"2027-01-02":81.5})
         self.db.save("columbus","eia",state,date(2027,1,2))
         self.assertEqual(self.query("SELECT training_price FROM prices WHERE day='2027-01-02'"),[(3.25,)])
+        self.assertEqual(self.query("SELECT value FROM market WHERE day='2027-01-02'"),[(81.5,)])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),"POSIX file permissions")
+    def test_new_database_permissions_and_existing_modes_preserved(self):
+        import stat
+        self.db.load_or_migrate("columbus","eia",legacy(),TODAY)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode)&0o077,0)
+        self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode)&0o077,0)
+        self.path.chmod(0o640)
+        self.db.load_or_migrate("columbus","eia",None,TODAY)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode),0o640)
 
     def test_multi_fuel_archive_and_daily_changes_do_not_mix(self):
         data=legacy()
@@ -302,6 +318,22 @@ class HomeAssistantStorageHooksTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(c.observed["diesel"][day],4.5)
                 archived=c.database.load_or_migrate("columbus","eia",None,TODAY)
                 self.assertEqual(archived["observed"]["diesel"][day],4.5)
+                # A temporary SQLite failure should not take down price/forecast sensors.
+                with patch.object(c.database,"save",side_effect=sqlite3.OperationalError("private file path")):
+                    result=await c._async_update_data()
+                    self.assertEqual(result["storage_counts"],{"warning":"OperationalError"})
+                    self.assertEqual(result["prices"]["premium"]["current"],4)
+                    self.assertIn("premium",result["forecasts"])
+                result=await c._async_update_data()
+                self.assertIn("database_size_bytes",result["storage_counts"])
+                # Unselected valid grades are not a valid publication for this entry.
+                aaa_fetch.return_value=(day,{"Columbus":{"midgrade":{"current":3.5}}})
+                c.config["fuels"]=["premium"]
+                await c.async_load()
+                result=await c._async_update_data()
+                self.assertEqual(set(result["prices"]),{"premium"})
+                self.assertIsNotNone(result["aaa_error"])
+
 
     async def test_remove_hook_and_reload_leave_correct_database(self):
         home=types.ModuleType("homeassistant")
@@ -319,6 +351,16 @@ class HomeAssistantStorageHooksTests(unittest.IsolatedAsyncioTestCase):
             spec.submodule_search_locations=None
             module=importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
+            # A setup retry must release the coordinator and database.
+            c_failed=types.SimpleNamespace(database=Mock(),async_shutdown=AsyncMock(),
+                async_load=AsyncMock(),async_config_entry_first_refresh=AsyncMock(side_effect=RuntimeError("retry")))
+            module.GasCoordinator.return_value=c_failed
+            failed_hass=types.SimpleNamespace(data={},async_add_executor_job=asyncio.to_thread)
+            with self.assertRaisesRegex(RuntimeError,"retry"):
+                await module.async_setup_entry(failed_hass,types.SimpleNamespace(entry_id="failed"))
+            c_failed.async_shutdown.assert_awaited_once()
+            c_failed.database.close.assert_called_once()
+            self.assertNotIn("failed",failed_hass.data.get("gas_price_forecast",{}))
             db=HistoryDatabase(self.path)
             for loc in ("columbus","cleveland"):
                 db.load_or_migrate(loc,"eia",legacy(),TODAY)

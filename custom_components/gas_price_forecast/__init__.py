@@ -44,10 +44,19 @@ async def async_migrate_entry(hass,entry):
 
 async def async_setup_entry(hass,entry):
     coordinator=GasCoordinator(hass,entry)
-    await coordinator.async_load()
-    await coordinator.async_config_entry_first_refresh()
-    hass.data.setdefault(DOMAIN,{})[entry.entry_id]=coordinator
-    await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
+    try:
+        await coordinator.async_load()
+        await coordinator.async_config_entry_first_refresh()
+        hass.data.setdefault(DOMAIN,{})[entry.entry_id]=coordinator
+        await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
+    except BaseException:
+        # Also clean up cancelled or deferred setup, without removing history.
+        hass.data.get(DOMAIN,{}).pop(entry.entry_id,None)
+        try:
+            await coordinator.async_shutdown()
+        finally:
+            await hass.async_add_executor_job(coordinator.database.close)
+        raise
     registry=er.async_get(hass)
     # Remove obsolete or deselected entities, without changing retained IDs.
     # Keep registry IDs when forecasting or optional market sensors are
@@ -69,9 +78,12 @@ async def async_reload_entry(hass,entry):
 
 async def async_unload_entry(hass,entry):
     if await hass.config_entries.async_unload_platforms(entry,PLATFORMS):
-        coordinator=hass.data[DOMAIN].pop(entry.entry_id)
-        await coordinator.async_shutdown()
-        await hass.async_add_executor_job(coordinator.database.close)
+        coordinator=hass.data.get(DOMAIN,{}).pop(entry.entry_id,None)
+        if coordinator:
+            try:
+                await coordinator.async_shutdown()
+            finally:
+                await hass.async_add_executor_job(coordinator.database.close)
         return True
     return False
 

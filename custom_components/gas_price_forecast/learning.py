@@ -3,8 +3,10 @@ from datetime import date, timedelta
 from statistics import mean, median
 from collections import Counter
 from copy import deepcopy
+from functools import lru_cache
 from .const import FUELS
 
+@lru_cache(maxsize=8192)
 def shift(day, days):
     return (date.fromisoformat(day)+timedelta(days=days)).isoformat()
 

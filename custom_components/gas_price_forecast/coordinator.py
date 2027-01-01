@@ -3,11 +3,12 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import logging
 import asyncio
+import sqlite3
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from .const import DOMAIN, DEFAULTS, PADD, GASOLINE_FUELS, selected_fuels
-from .sources import aaa, markets, error_message, probe_eia_api, advanced_markets, advanced_series
+from .sources import aaa, markets, error_message, probe_eia_api, advanced_markets, advanced_series, WeeklyReport
 from .forecast import shift
 from .engine import ForecastCache, active_market, refueling_recommendation, merge_market_observations, fuel_modes
 from .learning import record_forecasts, evaluate_ledger
@@ -33,6 +34,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.market_sources={}
         self.cached=None
         self.market_error=None
+        self.storage_error=None
         self.eia_test=None
         self.eia_test_lock=asyncio.Lock()
         self._ai_unsub=None
@@ -62,14 +64,15 @@ class GasCoordinator(DataUpdateCoordinator):
         await super().async_shutdown()
 
     async def async_test_eia(self):
-        if self.eia_test_lock.locked():
+        if self._ai_stopping or self.eia_test_lock.locked():
             return
         async with self.eia_test_lock:
             now=datetime.now(ZoneInfo("America/New_York")).date()
             key=(self.config.get("eia_api_key") or "").strip()
             self.eia_test=await probe_eia_api(self.session,self.hass.async_add_executor_job,key,self.config["eia_route"],now)
             self.eia_test["checked_at"]=datetime.now(timezone.utc).isoformat()
-            self.async_update_listeners()
+            if not self._ai_stopping:
+                self.async_update_listeners()
 
     async def async_load(self):
         previous=await self.store.async_load()
@@ -84,9 +87,12 @@ class GasCoordinator(DataUpdateCoordinator):
         self.observed=saved.get("observed",{})
         self.forecast_ledger=saved.get("forecast_ledger",{})
         if self.cached and self.cached.get("day"):
-            for fuel,values in self.cached.get("prices",{}).items():
-                if fuel in selected_fuels(self.config) and "current" in values:
-                    self.observed.setdefault(fuel,{}).setdefault(self.cached["day"],values["current"])
+            fuels=selected_fuels(self.config)
+            prices={f:v for f,v in self.cached.get("prices",{}).items() if f in fuels and "current" in v}
+            cached_day=self.cached["day"]
+            self.cached={**self.cached,"prices":prices} if prices else None
+            for fuel,values in prices.items():
+                self.observed.setdefault(fuel,{}).setdefault(cached_day,values["current"])
         if saved.get("provider")==self.config["provider"]:
             self.market=saved.get("market",{})
             self.market_sources=saved.get("market_sources",{})
@@ -99,20 +105,20 @@ class GasCoordinator(DataUpdateCoordinator):
         now=datetime.now(ZoneInfo("America/New_York")).date().isoformat()
         cutoff=shift(now,-WORKING_DAYS)
         aaa_error=None
+        weekly_report=WeeklyReport()
         async def get_aaa():
             return await aaa(self.session,cfg["state"],self.hass.async_add_executor_job)
         async def get_market():
-            return await markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now)) if cfg["forecast"] else {"series":{},"sources":{},"errors":{}}
+            return await markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now),weekly_report=weekly_report) if cfg["forecast"] else {"series":{},"sources":{},"errors":{}}
         local_result, market_result=await asyncio.gather(get_aaa(),get_market(),return_exceptions=True)
         if isinstance(local_result,Exception):
             aaa_error=f"AAA unavailable: {error_message(local_result)}"
         else:
             day,areas=local_result
-            prices=areas.get(cfg["metro"])
+            prices={f:values for f,values in areas.get(cfg["metro"],{}).items() if f in fuels and "current" in values}
             if not prices or day>now:
                 aaa_error="Selected area or valid observation missing"
             elif not self.cached or day>=self.cached["day"]:
-                prices={f:prices[f] for f in fuels if f in prices and "current" in prices[f]}
                 self.cached={"day":day,"prices":prices}
                 for fuel,values in prices.items():
                     series=self.history.setdefault(fuel,{})
@@ -137,7 +143,7 @@ class GasCoordinator(DataUpdateCoordinator):
         if cfg["forecast"] and cfg.get("advanced_market",True) and self.advanced_checked!=now:
             self.advanced_checked=now
             try:
-                extra=await asyncio.wait_for(advanced_markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now),self.market,errors),timeout=22)
+                extra=await asyncio.wait_for(advanced_markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now),self.market,errors,weekly_report=weekly_report),timeout=22)
                 self.advanced_errors=extra["errors"]
                 merge_market_observations(self.market,self.market_sources,extra)
             except Exception as exc:
@@ -193,8 +199,21 @@ class GasCoordinator(DataUpdateCoordinator):
         advanced_status={kind:advanced_observations.get(kind,{}).get("status","missing") for kind in indicator_specs} if cfg.get("advanced_market",True) else {}
         # A temporary feed failure must not require waiting the full normal polling interval.
         self.update_interval=timedelta(hours=1 if cfg["forecast"] and any(v!="available" for v in states.values()) else cfg["refresh_hours"])
-        storage_counts=await self.hass.async_add_executor_job(self.database.save,self.entry.entry_id,cfg["provider"],
-            {"history":self.history,"market":archive_market,"cached":self.cached,"market_sources":self.market_sources,"observed":self.observed,"forecast_ledger":self.forecast_ledger,"advanced_checked":self.advanced_checked,"advanced_errors":self.advanced_errors},date.fromisoformat(now))
+        try:
+            storage_counts=await self.hass.async_add_executor_job(self.database.save,self.entry.entry_id,cfg["provider"],
+                {"history":self.history,"market":archive_market,"cached":self.cached,"market_sources":self.market_sources,"observed":self.observed,"forecast_ledger":self.forecast_ledger,"advanced_checked":self.advanced_checked,"advanced_errors":self.advanced_errors},date.fromisoformat(now))
+        except (sqlite3.Error,OSError) as exc:
+            # A temporary disk failure must not make successfully fetched prices
+            # or calculated forecasts unavailable. The next poll retries the save.
+            warning=type(exc).__name__
+            if getattr(self,"storage_error",None)!=warning:
+                _LOGGER.warning("Gas Price Forecast history save failed: %s",warning)
+            self.storage_error=warning
+            storage_counts={"warning":warning}
+        else:
+            if getattr(self,"storage_error",None):
+                _LOGGER.info("Gas Price Forecast history storage recovered")
+            self.storage_error=None
         return {"day":day,"prices":self.cached["prices"],"forecasts":forecasts,"latest":latest,
                 "aaa_error":aaa_error,"market_error":self.market_error,"local_stale":local_stale,
                 "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"forecast_modes":modes,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"storage_counts":storage_counts,"ai_news":ai_news,"ai_news_by_fuel":ai_by_fuel,"history_days":{f:len(v) for f,v in self.history.items()},"performance":performance,"recommendation":recommendation,"recommendations":recommendations,"recommendation_fuel":"regular","advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}

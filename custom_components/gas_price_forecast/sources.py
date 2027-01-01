@@ -7,7 +7,7 @@ import asyncio
 import csv
 import json as jsonlib
 import io
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import urlsplit, urljoin, parse_qsl
 
 from .const import STATEWIDE, PADD, selected_fuels, GASOLINE_FUELS
 
@@ -15,7 +15,7 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/3.3.1 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.3.2 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -247,6 +247,9 @@ def eia_http_detail(body, content_type):
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 CREDENTIAL_PARAMS = frozenset({"api_key","c"})
+SOURCE_HOSTS = frozenset({"api.eia.gov","www.eia.gov","eia.gov","ir.eia.gov",
+    "gasprices.aaa.com","www.gasprices.aaa.com","fred.stlouisfed.org","api.stlouisfed.org","api.tradingeconomics.com"})
+CREDENTIAL_HOSTS = {"api_key": frozenset({"api.eia.gov","api.stlouisfed.org"}), "c": frozenset({"api.tradingeconomics.com"})}
 
 async def _read_bounded(response):
     """Limit decompressed bytes too, even if Content-Length is absent or small."""
@@ -258,13 +261,23 @@ async def _read_bounded(response):
     return body
 
 async def fetch(session, url, params=None, json=False, accept=None, timeout=20):
-    origin=urlsplit(url)
-    host=origin.hostname
-    if origin.scheme!="https" or origin.username is not None or origin.password is not None or origin.port not in (None,443):
-        raise SourceError("Refused insecure source URL")
+    try:
+        origin=urlsplit(url)
+        host=origin.hostname
+        if (origin.scheme!="https" or host not in SOURCE_HOSTS or origin.username is not None
+                or origin.password is not None or origin.port not in (None,443)):
+            raise ValueError
+        # Keys belong only in explicit request parameters for the approved API.
+        if any(k.lower() in CREDENTIAL_PARAMS for k,_ in parse_qsl(origin.query)):
+            raise ValueError
+        keys={str(k).lower() for k in (params or {})}
+        if any(host not in CREDENTIAL_HOSTS[k] for k in CREDENTIAL_PARAMS.intersection(keys)):
+            raise ValueError
+    except (TypeError,ValueError):
+        raise SourceError("Refused insecure or unauthorized source URL") from None
     user_agent=EIA_USER_AGENT if host in ("api.eia.gov","www.eia.gov","ir.eia.gov") else "HomeAssistant-GasPriceForecast/1.0"
     headers={"User-Agent":user_agent,"Accept":accept or ("application/json" if json else "text/html, */*;q=0.8")}
-    credentialed=bool(params and CREDENTIAL_PARAMS.intersection(params))
+    credentialed=bool(CREDENTIAL_PARAMS.intersection(keys))
     # Public sources may redirect within their own official host family.
     families=({"eia.gov","www.eia.gov","ir.eia.gov"},
               {"gasprices.aaa.com","www.gasprices.aaa.com"},
@@ -282,7 +295,8 @@ async def fetch(session, url, params=None, json=False, accept=None, timeout=20):
                             any(ord(c)<32 or ord(c)==127 for c in location) or
                             parsed.scheme!="https" or parsed.hostname not in allowed or
                             parsed.username is not None or parsed.password is not None or
-                            parsed.port not in (None,443)):
+                            parsed.port not in (None,443) or
+                            any(k.lower() in CREDENTIAL_PARAMS for k,_ in parse_qsl(parsed.query))):
                             raise SourceError(f"{host}: refused redirect")
                         url=target
                         params=None
@@ -385,14 +399,35 @@ def parse_wpsr_csv(text, series, today=None):
             continue
         try:
             day = date.fromisoformat(row["Date"]).isoformat()
+            release = date.fromisoformat(row.get("Release_Date") or day).isoformat()
         except (ValueError, TypeError):
             continue
         value = number(row.get("Value"))
-        if value is not None and value > 0 and cutoff <= day <= today.isoformat():
+        if value is not None and value > 0 and cutoff <= day <= release <= today.isoformat():
             data[day] = value
     if not data:
         raise SourceError("EIA weekly report has no usable regional stock observations")
     return data
+
+class WeeklyReport:
+    """Share one bounded weekly-report download (including failures) per poll."""
+    def __init__(self):
+        self._lock=asyncio.Lock()
+        self._text=None
+        self._error=None
+
+    async def get(self, session, timeout=25):
+        async with self._lock:
+            if self._error:
+                raise SourceError(self._error)
+            if self._text is None:
+                try:
+                    self._text=await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=timeout)
+                except SourceError as exc:
+                    self._error=str(exc)
+                    raise
+            return self._text
+
 
 class EiaRequestGate:
     """Serialize API calls and stop further API requests for this poll after a denial."""
@@ -469,11 +504,16 @@ async def te_markets(session, key, wholesale):
             pass
     return oil, gasoline
 
+def published_observations(series, today):
+    end=today.isoformat()
+    return {d:v for d,v in series.items() if d<=end}
+
+
 def fresh(series, horizon=10, today=None):
     today = today or date.today()
     return bool(series) and (today-timedelta(days=horizon)).isoformat() <= max(series) <= today.isoformat()
 
-async def eia_resilient(session, series, executor, weekly=False, today=None, eia_key="", fred_key="", prefer_fred=False, api_route="legacy", gate=None):
+async def eia_resilient(session, series, executor, weekly=False, today=None, eia_key="", fred_key="", prefer_fred=False, api_route="legacy", gate=None, weekly_report=None):
     # FRED republishes the same EIA spot series; no API subscription needed.
     # Return a stale observation only if all alternatives are stale or fail.
     today = today or date.today()
@@ -499,9 +539,11 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
             primary = await gate.call(session,series,executor,eia_key,weekly,today,api_route) if gate else await eia_api(session,series,executor,eia_key,weekly,today,route=api_route)
         else:
             primary = await eia(session, series, executor, weekly)
+        primary=published_observations(primary,today)
         if fresh(primary, 21 if weekly else 10, today):
             return primary, primary_name, "; ".join(errors) or None
-        candidates.append((primary,primary_name))
+        if primary:
+            candidates.append((primary,primary_name))
         errors.append(f"{primary_name} historical data is stale")
     except Exception as exc:
         message=error_message(exc)
@@ -512,7 +554,7 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
             return result
     try:
         if weekly:
-            report = await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=25)
+            report = await weekly_report.get(session) if weekly_report else await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=25)
             fallback = await executor(parse_wpsr_csv,report,series,today)
             label = "EIA weekly petroleum report"
         else:
@@ -520,9 +562,11 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
             html = await fetch(session, FRED_URL, {"id":symbol,"cosd":(today-timedelta(days=450)).isoformat(),"coed":today.isoformat()}, accept="text/csv, */*;q=0.8",timeout=40)
             fallback = await executor(parse_fred, html, symbol)
             label = "EIA via FRED"
+        fallback=published_observations(fallback,today)
         if fresh(fallback, 21 if weekly else 10, today):
             return fallback, label, "; ".join(errors)
-        candidates.append((fallback,label))
+        if fallback:
+            candidates.append((fallback,label))
         errors.append(f"{label} data is stale")
     except Exception as exc:
         errors.append(error_message(exc))
@@ -531,7 +575,7 @@ async def eia_resilient(session, series, executor, weekly=False, today=None, eia
         return data,label,"; ".join(errors)
     return {},None,"; ".join(errors)
 
-async def markets(session, config, executor, today=None):
+async def markets(session, config, executor, today=None, weekly_report=None):
     series, sources, errors = {}, {}, {}
     tasks = {}
     api_key=(config.get("eia_api_key") or "").strip()
@@ -548,12 +592,13 @@ async def markets(session, config, executor, today=None):
         tasks["oil"] = eia_resilient(session, "RWTC", executor,**spot_kwargs)
         if config["wholesale"] and gasoline:
             tasks["wholesale"] = eia_resilient(session, "EER_EPMRU_PF4_Y35NY_DPG", executor,**spot_kwargs)
+    weekly_kwargs={**kwargs,**({"weekly_report":weekly_report} if weekly_report else {})}
     if config["regional"] and gasoline:
-        tasks["supply"] = eia_resilient(session, f"WGTSTP{PADD[config['state']]}1", executor, weekly=True,**kwargs)
+        tasks["supply"] = eia_resilient(session, f"WGTSTP{PADD[config['state']]}1", executor, weekly=True,**weekly_kwargs)
     if diesel and config["wholesale"]:
         tasks["diesel_wholesale"]=eia_resilient(session,"EER_EPD2DXL0_PF4_Y35NY_DPG",executor,**spot_kwargs)
     if diesel and config["regional"]:
-        tasks["diesel_supply"]=eia_resilient(session,f"WDISTP{PADD[config['state']]}1",executor,weekly=True,**kwargs)
+        tasks["diesel_supply"]=eia_resilient(session,f"WDISTP{PADD[config['state']]}1",executor,weekly=True,**weekly_kwargs)
     results = await asyncio.gather(*tasks.values(), return_exceptions=True)
     for kind,result in zip(tasks,results):
         if isinstance(result,Exception):
@@ -578,6 +623,13 @@ async def markets(session, config, executor, today=None):
                 sources[kind] = source
             if warning:
                 errors[kind] = warning
+    today=today or date.today()
+    for kind in tuple(series):
+        series[kind]=published_observations(series[kind],today)
+        if not series[kind]:
+            series.pop(kind)
+            sources.pop(kind,None)
+            errors.setdefault(kind,"No published observations")
     return {"series":series,"sources":sources,"errors":errors}
 
 REGIONAL_FRED = {1:"GASREGECW",2:"GASREGMWW",3:"GASREGGCW",4:"GASREGRMW",5:"GASREGWCW"}
@@ -626,7 +678,7 @@ def parse_advanced_report(text, region, today=None):
             result.setdefault(kind,{})[day]=value
     return result
 
-async def advanced_markets(session, cfg, executor, today, existing, base_errors):
+async def advanced_markets(session, cfg, executor, today, existing, base_errors, weekly_report=None):
     """Weekly optional inputs; one bounded EIA historical request per daily refresh."""
     region=PADD[cfg["state"]]
     symbol=REGIONAL_FRED[region]
@@ -654,7 +706,7 @@ async def advanced_markets(session, cfg, executor, today, existing, base_errors)
         except SourceError as exc:
             raise SourceError("; ".join(v for v in (warning,error_message(exc)) if v)) from None
     async def get_report():
-        raw=await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=15)
+        raw=await weekly_report.get(session,timeout=15) if weekly_report else await fetch(session,EIA_WPSR_URL,accept="text/csv, */*;q=0.8",timeout=15)
         return await executor(parse_advanced_report,raw,region,today)
     jobs={"report":get_report()}
     if gasoline:
@@ -688,7 +740,7 @@ async def advanced_markets(session, cfg, executor, today, existing, base_errors)
         else:
             kind=name.split(":")[-1]
             series,label,warning=value if name=="regional_price" else (value,"EIA API historical",None)
-            series={d:v for d,v in series.items() if valid_indicator(kind,v)}
+            series={d:v for d,v in series.items() if d<=today.isoformat() and valid_indicator(kind,v)}
             if warning:
                 report["errors"][kind]=warning
             if series:

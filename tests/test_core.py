@@ -268,6 +268,10 @@ class EIADiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parse_wpsr_csv(csv,"WGTSTP21",date(2026,12,31)),{"2026-12-25":48831})
         with self.assertRaises(SourceError):parse_wpsr_csv(csv,"WGTSTP51",date(2026,12,31))
 
+    def test_weekly_stocks_reject_unpublished_observations(self):
+        csv="Release_Date,Date,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2027-01-02,2026-12-25,WGTSTP21,Weekly,49000,thousand barrels,\n2026-12-30,2026-12-18,WGTSTP21,Weekly,48000,thousand barrels,\n"
+        self.assertEqual(parse_wpsr_csv(csv,"WGTSTP21",date(2026,12,31)),{"2026-12-18":48000})
+
     async def test_weekly_report_fallback_after_api_denial_without_key(self):
         csv="Release_Date,Date,Description,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2026-12-30,2026-12-25,Midwest,WGTSTP21,Weekly,48831.0,thousand barrels,\n"
         with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value=csv)) as fetch:
@@ -669,6 +673,24 @@ class AdvancedSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["series"]["gasoline_demand"],{"2026-12-25":8672.0})
         self.assertIn("regional_price",r["errors"])
 
+    async def test_all_weekly_fallbacks_share_one_report(self):
+        from gas_price_forecast.sources import WeeklyReport
+        cfg={**DEFAULTS,"state":"OH","fuels":["regular","diesel"]}
+        csv="Release_Date,Date,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2026-12-30,2026-12-25,WGTSTP21,Weekly,48831,thousand barrels,\n2026-12-30,2026-12-25,WDISTP21,Weekly,30000,thousand barrels,\n2026-12-30,2026-12-25,W_NA_YUP_R20_PER,Weekly,94,percent,\n"
+        async def fake_fetch(session,url,params=None,**kwargs):
+            if url==EIA_WPSR_URL:
+                return csv
+            raise SourceError("Unavailable")
+        week=WeeklyReport()
+        day=date(2026,12,31)
+        with patch("gas_price_forecast.sources.eia",new=AsyncMock(side_effect=SourceError("Unavailable"))),patch("gas_price_forecast.sources.fetch",side_effect=fake_fetch) as fetch:
+            r=await markets(None,cfg,asyncio.to_thread,day,weekly_report=week)
+            extra=await advanced_markets(None,cfg,asyncio.to_thread,day,r["series"],r["errors"],weekly_report=week)
+        self.assertEqual(r["series"]["supply"],{"2026-12-25":48831})
+        self.assertEqual(r["series"]["diesel_supply"],{"2026-12-25":30000})
+        self.assertEqual(extra["series"]["refinery_utilization"],{"2026-12-25":94})
+        self.assertEqual(sum(c.args[1]==EIA_WPSR_URL for c in fetch.call_args_list),1)
+
     def test_optional_market_data_not_counted_as_core_connection(self):
         market={"oil":{"2026-12-29":80},"regional_price":{"2026-12-28":3.1},"gasoline_demand":{"2026-12-25":8672}}
         latest,active,states,mode=active_market(market,DEFAULTS,"2026-12-31",{})
@@ -913,6 +935,46 @@ class NetworkSafetyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(SourceError,"HTML denial page") as error:
             await fetch(session,"https://api.eia.gov/test",{"api_key":"private-api-key"})
         self.assertNotIn("private-api-key",str(error.exception))
+
+    async def test_initial_host_and_credential_destinations_are_restricted(self):
+        from gas_price_forecast.sources import fetch
+        from unittest.mock import Mock
+        session=Mock()
+        for url,params in (
+            ("https://unapproved.example/test",{}),
+            ("https://gasprices.aaa.com/",{"api_key":"private"}),
+            ("https://api.eia.gov/test",{"c":"private"}),
+            ("https://api.eia.gov/test?api_key=private",{}),
+            ("https://api.eia.gov:bad/test",{}),
+        ):
+            with self.assertRaises(SourceError) as error:
+                await fetch(session,url,params)
+            self.assertNotIn("private",str(error.exception))
+        session.get.assert_not_called()
+
+    async def test_shared_weekly_report_download_and_failure(self):
+        from gas_price_forecast.sources import WeeklyReport
+        for failure in (False,True):
+            week=WeeklyReport()
+            mock=AsyncMock(side_effect=SourceError("report unavailable")) if failure else AsyncMock(return_value="csv")
+            with patch("gas_price_forecast.sources.fetch",new=mock):
+                values=await asyncio.gather(*(week.get(None) for _ in range(3)),return_exceptions=True)
+                mock.assert_awaited_once()
+                if failure:
+                    self.assertTrue(all(isinstance(v,SourceError) for v in values))
+                else:
+                    self.assertEqual(values,["csv"]*3)
+                # Subsequent advanced-market use shares the same download.
+                await asyncio.gather(week.get(None),return_exceptions=True)
+                mock.assert_awaited_once()
+
+    async def test_future_market_observations_do_not_invalidate_fresh_feed(self):
+        with patch("gas_price_forecast.sources.eia",new=AsyncMock(return_value={"2026-12-31":80,"2027-01-02":999})),patch("gas_price_forecast.sources.fetch",new=AsyncMock()) as fallback:
+            data,source,warning=await eia_resilient(None,"RWTC",asyncio.to_thread,today=date(2027,1,1))
+        self.assertEqual(data,{"2026-12-31":80})
+        self.assertEqual(source,"EIA")
+        self.assertIsNone(warning)
+        fallback.assert_not_called()
 
     async def test_streaming_response_limit(self):
         from gas_price_forecast.sources import fetch

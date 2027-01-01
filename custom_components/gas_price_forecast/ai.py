@@ -56,6 +56,9 @@ def discover_agents(hass):
         if entry is None or entry.domain!=item.platform:
             continue
         config={**entry.data,**entry.options}
+        # Fail closed if the parent config also declares HA control tools.
+        if config.get("llm_hass_api"):
+            continue
         sub_id=getattr(item,"config_subentry_id",None)
         if sub_id:
             sub=getattr(entry,"subentries",{}).get(sub_id)

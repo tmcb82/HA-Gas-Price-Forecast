@@ -171,7 +171,7 @@ The integration stores data in its own SQLite 3 database:
 /config/gas_price_forecast/gas_price_forecast.db
 ```
 
-This database is independent of Home Assistant Recorder, so Recorder's retention settings do not limit the integration's archived learning data.
+This database is independent of Home Assistant Recorder, so Recorder's retention settings do not limit the integration's archived learning data. Routine saves write only changed observations and forecasts, including across calendar days. If a temporary disk or SQLite write error occurs, current prices and forecasts remain available; the Data source status sensor reports the storage warning under its history storage attributes, and the next poll retries persistence.
 
 | Archived information | Retention |
 | --- | --- |
@@ -255,7 +255,7 @@ Reference series and endpoints:
 
 Regional data uses EIA Petroleum Administration for Defense Districts (PADDs), rather than individual metropolitan areas. National gasoline product supplied serves as a demand proxy. EIA and FRED spot-price observations, including diesel, may serve as fallbacks for one another, but Trading Economics benchmarks are not automatically substituted for EIA spot prices. AAA and market data follow their own publication schedules, so more frequent polling does not necessarily provide newer data.
 
-Source connections use HTTPS, bounded response sizes and restricted redirects. Credential-bearing API requests do not follow redirects. API credentials are stored by Home Assistant's config-entry system, not in the integration's historical database or sensor attributes. Protect your Home Assistant configuration and backups accordingly.
+Source connections use HTTPS, an explicit approved-source hostname list, bounded response sizes and restricted redirects. Credential-bearing API requests are limited to the corresponding authorized API hosts and do not follow redirects. API credentials are stored by Home Assistant's config-entry system, not in the integration's historical database or sensor attributes. New SQLite history files and their containing directory are created with owner-only permissions where supported; existing file permissions are preserved. Protect your Home Assistant configuration and backups accordingly.
 
 ## MIT License
 
