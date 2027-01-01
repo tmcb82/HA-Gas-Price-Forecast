@@ -231,8 +231,6 @@ Review Home Assistant system logs for additional details. Report reproducible pr
 
 Download updates through HACS and restart Home Assistant. **Do not remove an existing integration entry to update it**, because removal deletes that location's archived history.
 
-Version 3.3.0 restores multi-fuel tracking. Existing installations keep their current regular-grade selection; open Configure to add other grades. Regular-grade entity IDs, settings and supported saved forecasts remain unchanged. The database migrates automatically to fuel-specific records. Home Assistant Recorder history is not purged. Back up your Home Assistant configuration before upgrading; an older integration version cannot open the new database schema.
-
 ## Data sources
 
 | Source | Information used | Access |
