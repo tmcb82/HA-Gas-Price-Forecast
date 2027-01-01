@@ -64,6 +64,7 @@ A Fill Up Now or Wait recommendation requires a validated near-term forecast wit
 | Wholesale gasoline price | Wholesale gasoline benchmark in USD per gallon; optional. |
 | Regional gasoline stocks | EIA regional gasoline inventories in thousands of barrels; optional. |
 | Data source status | Connectivity, forecast mode, most recent market observations, source-specific errors, and supplemental market indicators. |
+| Database size | Diagnostic measurement of the shared SQLite database and associated files, including when forecasts are disabled. |
 | Test EIA connection | Diagnostic button to test the configured EIA API from Home Assistant. |
 
 Additional forecasting indicators, model weights, local cycle estimates, validation results, and forecast intervals are exposed as attributes rather than separate entities.
@@ -168,7 +169,7 @@ The integration stores its own SQLite 3 database at `/config/gas_price_forecast/
 
 Daily changes are calculated from consecutive directly observed AAA prices through the SQLite `daily_price_changes` view; missing prices are never interpolated. The database retains available records only, not historical data lost before the upgrade. Existing history and learning records migrate automatically from the integration's previous Home Assistant storage file. The previous file is removed only after the database transaction succeeds.
 
-The existing forecasting and live-learning windows are unchanged (up to 450 days of working history, with the model's existing training and evaluation limits). The archive stores longer-term data without loading it all into memory. The **Data source status** sensor includes `history_storage` counts for the archived observations and forecasts.
+The existing forecasting and live-learning windows are unchanged (up to 450 days of working history, with the model's existing training and evaluation limits). The archive stores longer-term data without loading it all into memory. The **Data source status** sensor includes `history_storage` counts for the archived observations and forecasts. The **Database size** diagnostic sensor reports the total shared database size, including any SQLite sidecar files, after each successful refresh. It measures the same database across all configured locations, not separate per-location allocations.
 
 Removing a configured location in **Settings → Devices & services** deletes that location's database records. Removing the last location deletes the database and its associated SQLite files. Remove the integration's configured entries before uninstalling the code through HACS so Home Assistant can run the cleanup hook. Removing the integration does not purge Home Assistant Recorder or existing backups.
 

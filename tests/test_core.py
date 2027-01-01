@@ -458,7 +458,7 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
             return types.SimpleNamespace(unique_id=f"entry_{key}",domain=domain,entity_id=f"{domain}.{key}",platform=platform)
         old=[row("regular_price"),row("regular_change_7"),row("regular_alert_rising","binary_sensor"),
              row("premium_price"),row("midgrade_alert_falling","binary_sensor"),row("diesel_price"),
-             row("action"),row("eia_test","button"),row("unrelated",platform="other")]
+             row("action"),row("eia_test","button"),row("database_size"),row("unrelated",platform="other")]
         helpers.entity_registry=types.SimpleNamespace(async_get=lambda hass:registry,async_entries_for_config_entry=lambda r,k:old)
         coordinator=types.ModuleType("gas_price_forecast.coordinator")
         coordinator.GasCoordinator=Mock(return_value=types.SimpleNamespace(async_load=AsyncMock(),async_config_entry_first_refresh=AsyncMock()))
@@ -664,11 +664,15 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
             pass
         ha_sensor=types.ModuleType("homeassistant.components.sensor")
         ha_sensor.SensorEntity=Sensor
-        ha_sensor.SensorDeviceClass=types.SimpleNamespace(DATE="date",ENUM="enum",DURATION="duration")
+        ha_sensor.SensorDeviceClass=types.SimpleNamespace(DATE="date",ENUM="enum",DURATION="duration",DATA_SIZE="data_size")
         ha_sensor.SensorStateClass=types.SimpleNamespace(MEASUREMENT="measurement")
         gas_entity=types.ModuleType("gas_price_forecast.entity")
         gas_entity.GasEntity=Base
-        with patch.dict(sys.modules,{"homeassistant.components.sensor":ha_sensor,"gas_price_forecast.entity":gas_entity}):
+        ha_const=types.ModuleType("homeassistant.const")
+        ha_const.UnitOfInformation=types.SimpleNamespace(BYTES="B",MEBIBYTES="MiB")
+        ha_entity=types.ModuleType("homeassistant.helpers.entity")
+        ha_entity.EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic")
+        with patch.dict(sys.modules,{"homeassistant.components.sensor":ha_sensor,"homeassistant.const":ha_const,"homeassistant.helpers.entity":ha_entity,"gas_price_forecast.entity":gas_entity}):
             module=importlib.import_module("gas_price_forecast.sensor")
             try:
                 c=types.SimpleNamespace(config={**DEFAULTS,"state":"OH"},data={"recommendation":{"action":"Fill Up Now","days_until_increase":2,"expected_increase":.18},"recommendation_fuel":"regular"})
@@ -680,7 +684,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({e._attr_name:e.native_value for e in extras},{"Recommended Action":"Fill Up Now","Days Until Expected Increase":2,"Expected Price Increase":.18})
                 self.assertIn("entry_regular_confidence_7",{e._attr_unique_id for e in entities})
                 self.assertIn("entry_regular_expected_change",{e._attr_unique_id for e in entities})
-                expected={"entry_regular_price","entry_regular_expected_change","entry_action","entry_days_until_increase","entry_expected_increase","entry_source_status","entry_oil","entry_wholesale","entry_supply"}
+                expected={"entry_regular_price","entry_regular_expected_change","entry_action","entry_days_until_increase","entry_expected_increase","entry_source_status","entry_database_size","entry_oil","entry_wholesale","entry_supply"}
                 expected.update(f"entry_regular_{kind}_7" for kind in ("trend","change","change_date","confidence","forecast"))
                 expected.update(f"entry_regular_price_{h}" for h in (1,3,7,14))
                 self.assertEqual({e._attr_unique_id for e in entities},expected)
@@ -741,10 +745,18 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(by_key["regular_price"].available)
                 self.assertFalse(by_key["oil"].available)
                 self.assertEqual(by_key["source_status"].native_value,"initializing")
+                db_size=by_key["database_size"]
+                self.assertEqual(db_size._attr_name,"Database size")
+                self.assertEqual(db_size._attr_entity_category,"diagnostic")
+                self.assertEqual(db_size._attr_device_class,"data_size")
+                self.assertEqual(db_size._attr_native_unit_of_measurement,"B")
+                self.assertIsNone(db_size.native_value)
+                c.data["storage_counts"]={"database_size_bytes":524288}
+                self.assertEqual(db_size.native_value,524288)
                 c.config={**DEFAULTS,"forecast":False}
                 entities=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)
-                self.assertEqual(len(entities),1)
+                self.assertEqual({e._attr_unique_id for e in entities},{"entry_regular_price","entry_database_size"})
             finally:
                 sys.modules.pop("gas_price_forecast.sensor",None)
 

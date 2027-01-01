@@ -1,11 +1,13 @@
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
+from homeassistant.const import UnitOfInformation
+from homeassistant.helpers.entity import EntityCategory
 from .const import DOMAIN,HORIZONS,PADD,TREND_STATES,SOURCE_STATUS_STATES
 from .entity import GasEntity
 from .engine import expected_change,confidence_presentation,next_change_presentation,missing_value_presentation,COLLECTING_DATA
 
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
-    entities=[PriceSensor(c)]
+    entities=[PriceSensor(c),DatabaseSizeSensor(c)]
     if c.config["forecast"]:
         entities.extend([ExpectedChangeSensor(c),NextChangeDateSensor(c),ConfidenceSensor(c)])
         entities.extend(ForecastSensor(c,kind) for kind in ("trend","change","forecast"))
@@ -216,6 +218,22 @@ class MarketSensor(GasEntity,SensorEntity):
     @property
     def extra_state_attributes(self):
         return {"observation_date":self.observation.get("date"),"source":self.observation.get("source") or ("EIA" if self.kind=="supply" else self.coordinator.config["provider"]),"region":f"PADD {PADD[self.coordinator.config['state']]}" if self.kind=="supply" else None,"source_warning":self.data.get("market_errors",{}).get(self.kind)}
+
+class DatabaseSizeSensor(GasEntity,SensorEntity):
+    _attr_entity_category=EntityCategory.DIAGNOSTIC
+    _attr_device_class=SensorDeviceClass.DATA_SIZE
+    _attr_state_class=SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement=UnitOfInformation.BYTES
+    _attr_suggested_unit_of_measurement=UnitOfInformation.MEBIBYTES
+    _attr_suggested_display_precision=2
+
+    def __init__(self,c):
+        super().__init__(c,"database_size","Database size","mdi:database")
+
+    @property
+    def native_value(self):
+        return self.data.get("storage_counts",{}).get("database_size_bytes")
+
 
 class SourceStatusSensor(GasEntity,SensorEntity):
     _attr_device_class=SensorDeviceClass.ENUM

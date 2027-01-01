@@ -167,12 +167,30 @@ class HistoryDatabase:
                 return {}
             with self._connection() as con:
                 self._write(con,entry_id,state,provider,today)
-                return {
+                counts={
                     "price_days":con.execute("SELECT COUNT(*) FROM prices WHERE entry_id=?",(entry_id,)).fetchone()[0],
                     "observed_days":con.execute("SELECT COUNT(*) FROM prices WHERE entry_id=? AND observed_price IS NOT NULL",(entry_id,)).fetchone()[0],
                     "forecast_records":con.execute("SELECT COUNT(*) FROM forecasts WHERE entry_id=?",(entry_id,)).fetchone()[0],
                     "market_observations":con.execute("SELECT COUNT(*) FROM market WHERE entry_id=?",(entry_id,)).fetchone()[0],
                 }
+            # Measure after the transaction commits and its connection closes.
+            counts["database_size_bytes"]=self.size_bytes()
+            return counts
+
+    def size_bytes(self):
+        """Total logical file size, including existing SQLite sidecar files."""
+        with _LOCK:
+            try:
+                total=self.path.stat().st_size
+                for suffix in ("-journal","-wal","-shm"):
+                    try:
+                        total+=Path(str(self.path)+suffix).stat().st_size
+                    except FileNotFoundError:
+                        pass
+                return total
+            except OSError:
+                # A size diagnostic must not cause an otherwise successful poll to fail.
+                return None
 
     def close(self):
         """Prevent an unloaded coordinator's in-flight poll from recreating data."""

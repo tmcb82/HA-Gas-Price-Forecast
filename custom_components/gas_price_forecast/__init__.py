@@ -6,7 +6,7 @@ from .coordinator import GasCoordinator
 from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME
 
 PLATFORMS=[Platform.SENSOR,Platform.BUTTON]
-SHARED_ENTITY_KEYS={"action","days_until_increase","expected_increase","source_status","oil","wholesale","supply","eia_test"}
+SHARED_ENTITY_KEYS={"action","days_until_increase","expected_increase","source_status","oil","wholesale","supply","eia_test","database_size"}
 
 async def async_migrate_entry(hass,entry):
     if entry.version>2:

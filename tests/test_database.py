@@ -72,7 +72,8 @@ class DatabaseTests(unittest.TestCase):
         state["observed"]["regular"]["2027-01-01"]=3.25
         state["forecast_ledger"]["regular:2026-12-31:1"]["actual_change"]=.07
         counts=self.db.save("columbus","eia",state,TODAY)
-        self.assertEqual(counts,{"price_days":4,"observed_days":4,"forecast_records":2,"market_observations":2})
+        self.assertEqual({k:v for k,v in counts.items() if k!="database_size_bytes"},{"price_days":4,"observed_days":4,"forecast_records":2,"market_observations":2})
+        self.assertEqual(counts["database_size_bytes"],self.path.stat().st_size)
         self.assertEqual(self.db.save("columbus","eia",state,TODAY),counts)
         # Advance the clock; only recent rows are loaded, not the full archive.
         later=date(2030,1,1)
@@ -84,6 +85,20 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.query("SELECT COUNT(*) FROM forecasts"),[(2,)])
         self.assertEqual(self.query("SELECT day FROM market"),[("2026-12-31",)])
         self.assertEqual(self.query("SELECT day,change FROM daily_price_changes ORDER BY day"),[("2026-12-31",.16),("2027-01-01",.07)])
+
+    def test_size_is_shared_and_includes_sidecars(self):
+        self.assertIsNone(self.db.size_bytes())
+        self.assertFalse(self.path.exists())
+        self.db.load_or_migrate("columbus","eia",legacy(),TODAY)
+        self.db.load_or_migrate("cleveland","eia",legacy(),TODAY)
+        size=self.db.size_bytes()
+        self.assertEqual(size,self.path.stat().st_size)
+        for suffix,n in (("-journal",17),("-wal",23),("-shm",33)):
+            pathlib.Path(str(self.path)+suffix).write_bytes(b"x"*n)
+        self.assertEqual(self.db.size_bytes(),size+73)
+        self.assertEqual(HistoryDatabase(self.path).size_bytes(),size+73)
+        for suffix in ("-journal","-wal","-shm"):
+            pathlib.Path(str(self.path)+suffix).unlink()
 
     def test_market_provider_isolated_and_locations_independent(self):
         self.db.load_or_migrate("columbus","eia",legacy(),TODAY)
