@@ -120,6 +120,44 @@ class AIForecastTests(unittest.TestCase):
             with self.assertRaisesRegex(AIReportFormatError,"live web search"):
                 parse_research("Report: "+json.dumps(raw),DAY)
 
+    def test_conversation_text_report_and_legacy_json_have_same_validated_result(self):
+        value=report(fuel_types=["gasoline","diesel"])
+        text="SEARCH|YES\nEVENT|gasoline,diesel|increase|high|regional|0|7|Refinery outage\nSOURCE|2027-01-01|https://www.eia.gov/test-report\nEND"
+        expected=parse_research(value,DAY)
+        for raw in (text,"\ufeff"+text,"Here is the result:\n```text\n"+text+"\n```\nDone."):
+            self.assertEqual(parse_research(raw,DAY),expected)
+        self.assertEqual(parse_research("SEARCH|YES\nEND",DAY)["status"],"no_evidence")
+        with self.assertRaisesRegex(AIReportFormatError,"live web search"):
+            parse_research("SEARCH|NO\nEND",DAY)
+        self.assertEqual(parse_research(text.replace("www.eia.gov","eia.gov.evil.example"),DAY)["status"],"no_evidence")
+        self.assertEqual(parse_research(text.replace("2027-01-01","2026-12-20"),DAY)["status"],"no_evidence")
+
+    def test_text_report_rejects_incomplete_ambiguous_and_unexpected_records(self):
+        header="SEARCH|YES\n"
+        event="EVENT|gasoline|increase|high|regional|0|7|Refinery outage\n"
+        source="SOURCE|2027-01-01|https://www.eia.gov/test-report\n"
+        for raw in (header,header+event+source,header+event+"END",
+                    header+source+"END",header+event+source+"unexpected line\nEND",
+                    header+event.replace("|0|7|","|0|99|")+source+"END",
+                    header+"END\n"+header+"END",header+"END\n"+event+source,
+                    event+source+header+"END",header+event+source+"END\nEND"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(AIReportFormatError):
+                    parse_research(raw,DAY)
+
+    def test_known_json_envelopes_and_specific_shape_errors(self):
+        value=report()
+        expected=parse_research(value,DAY)
+        for raw in ({"report":value},{"market_news":json.dumps(value)},json.dumps(json.dumps(value)),
+                    {"data":{"result":value}}):
+            self.assertEqual(parse_research(raw,DAY),expected)
+        for raw,message in (({"summary":"news"},"required search_performed and events"),
+                            ({"search_performed":True},"missing the events"),
+                            ({"search_performed":True,"events":{}},"was not a list"),
+                            ({"report":value,"result":value},"required search_performed and events")):
+            with self.assertRaisesRegex(AIReportFormatError,message):
+                parse_research(raw,DAY)
+
     def test_signals_bounded_by_horizon_age_and_scope(self):
         data={**parse_research(report(),DAY),"day":DAY}
         self.assertEqual(signals(data,DAY),{"1":.1,"3":.1,"7":.1,"14":0.0})
@@ -496,6 +534,47 @@ class DailyAnalysisTests(unittest.IsolatedAsyncioTestCase):
         args,kwargs=hass.services.async_call.await_args
         self.assertEqual(args[:2],("conversation","process"))
         self.assertEqual(args[2]["agent_id"],"conversation.gemini")
+
+    async def test_gemini_conversation_uses_compact_format_and_diagnoses_response_errors(self):
+        text="SEARCH|YES\nEVENT|gasoline|increase|high|regional|0|7|Refinery outage\nSOURCE|2027-01-01|https://www.eia.gov/test-report\nEND"
+        response=lambda speech:{"response":{"response_type":"action_done","speech":{"plain":{"speech":speech}}}}
+        hass=types.SimpleNamespace(services=types.SimpleNamespace(async_call=AsyncMock(return_value=response(text))))
+        result=await research(hass,"conversation.gemini",CFG,DAY)
+        self.assertEqual(result["status"],"complete")
+        call=hass.services.async_call.await_args
+        self.assertEqual(call.args[2]["agent_id"],"conversation.gemini")
+        self.assertIn("SEARCH|YES",call.args[2]["text"])
+        self.assertEqual(call.args[2]["language"],"en")
+        self.assertTrue(call.kwargs["return_response"])
+        for raw,message in ((None,"no response object"),({"response":{"speech":{}}},"no plain speech report"),
+                            (response(""),"empty speech"),(response(None),"empty speech"),
+                            ({"response":{"response_type":"error","speech":{"plain":{"speech":"private provider error"}}}},"agent reported an error")):
+            hass.services.async_call.return_value=raw
+            with self.assertRaisesRegex(AIReportFormatError,message) as error:
+                await research(hass,"conversation.gemini",CFG,DAY)
+            self.assertNotIn("private provider error",str(error.exception))
+
+    async def test_conversation_manual_retry_updates_both_fuels_after_empty_response(self):
+        agent="conversation.gemini"
+        cfg={**CFG,"ai_agent":agent,"fuels":["regular","diesel"]}
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        def answer(speech):
+            return {"response":{"response_type":"action_done","speech":{"plain":{"speech":speech}}}}
+        self.hass.services=types.SimpleNamespace(async_call=AsyncMock(return_value=answer("")))
+        with patch("gas_price_forecast.ai.discover_agents",return_value={agent:{"available":True,"provider":"Google Gemini"}}):
+            for fuel in cfg["fuels"]:
+                _,info=await daily_assistance(self.hass,self.db,"columbus",cfg,BASE,{DAY:3.0},DAY,"market",after,fuel)
+                self.assertEqual(info["status"],"analysis_failed")
+                self.assertIn("empty speech",info["analysis"]["error_detail"])
+            self.hass.services.async_call.assert_awaited_once()
+            self.hass.services.async_call.return_value=answer("SEARCH|YES\nEVENT|gasoline,diesel|increase|high|regional|0|7|Refinery outage\nSOURCE|2027-01-01|https://www.eia.gov/test-report\nEND")
+            result=await manual_research(self.hass,self.db,"columbus",cfg,after)
+            self.assertEqual(result["status"],"complete")
+            for fuel in cfg["fuels"]:
+                _,info=await daily_assistance(self.hass,self.db,"columbus",cfg,BASE,{DAY:3.0},DAY,"market",after,fuel)
+                self.assertEqual(info["status"],"comparison_only")
+                self.assertEqual(info["analysis"]["trigger"],"manual")
+            self.assertEqual(self.hass.services.async_call.await_count,2)
 
     async def test_service_accepts_native_object_and_wrapped_text(self):
         hass=types.SimpleNamespace(services=types.SimpleNamespace(async_call=AsyncMock(return_value={"data":report()})))
