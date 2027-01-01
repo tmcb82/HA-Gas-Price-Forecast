@@ -892,12 +892,13 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ai_status._attr_entity_category,"diagnostic")
                 self.assertEqual(age._attr_entity_category,"diagnostic")
                 self.assertEqual(ai_status.native_value,"Disabled")
-                self.assertIsNone(age.native_value)
+                self.assertEqual(age.native_value,"Disabled")
                 c.config["ai_enabled"]=True
                 self.assertEqual(ai_status.native_value,"Enabled")
                 self.assertEqual(age.native_value,"Collecting data")
                 c.config["forecast"]=False
                 self.assertEqual(ai_status.native_value,"Disabled")
+                self.assertEqual(age.native_value,"Disabled")
                 c.config["forecast"]=True
                 stamp=datetime(2027,1,1,17,30,tzinfo=timezone.utc)
                 c.last_successful_ai_update=stamp.isoformat()
@@ -934,6 +935,13 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(cancelled),2)
                     self.assertIsNone(age._age_unsub)
                     c.config["ai_enabled"]=False
+                    self.assertEqual(age.native_value,"Disabled")
+                    self.assertEqual(age.extra_state_attributes["last_successful_update"],stamp.isoformat())
+                    scheduled=ha_event.async_call_later.call_count
+                    age._schedule_age_update()
+                    self.assertEqual(ha_event.async_call_later.call_count,scheduled)
+                    self.assertIsNone(age._age_unsub)
+                    c.config["ai_enabled"]=True
                     self.assertEqual(age.native_value,"1 minute")
                 c.config={**DEFAULTS,"forecast":False}
                 entities=[]

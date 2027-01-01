@@ -360,10 +360,10 @@ class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
 
     @property
     def native_value(self):
+        if not ai_predictions_enabled(self.coordinator.config):
+            return "Disabled"
         value,_=elapsed_presentation(self.last_success,datetime.now(timezone.utc))
-        if value is None and ai_predictions_enabled(self.coordinator.config):
-            return COLLECTING_DATA
-        return value
+        return COLLECTING_DATA if value is None else value
 
     @property
     def extra_state_attributes(self):
@@ -383,6 +383,8 @@ class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
     @callback
     def _schedule_age_update(self):
         self._cancel_age_update()
+        if not ai_predictions_enabled(self.coordinator.config):
+            return
         _,delay=elapsed_presentation(self.last_success,datetime.now(timezone.utc))
         if delay is not None:
             from homeassistant.helpers.event import async_call_later
