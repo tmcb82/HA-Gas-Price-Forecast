@@ -33,6 +33,7 @@ async def async_setup_entry(hass,entry):
         if entity.domain=="binary_sensor" or (not key.startswith("regular_") and key not in SHARED_ENTITY_KEYS):
             registry.async_remove(entity.entity_id)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    coordinator.start_ai_schedule()
     return True
 
 async def async_reload_entry(hass,entry):

@@ -461,7 +461,7 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
              row("action"),row("eia_test","button"),row("database_size"),row("unrelated",platform="other")]
         helpers.entity_registry=types.SimpleNamespace(async_get=lambda hass:registry,async_entries_for_config_entry=lambda r,k:old)
         coordinator=types.ModuleType("gas_price_forecast.coordinator")
-        coordinator.GasCoordinator=Mock(return_value=types.SimpleNamespace(async_load=AsyncMock(),async_config_entry_first_refresh=AsyncMock()))
+        coordinator.GasCoordinator=Mock(return_value=types.SimpleNamespace(async_load=AsyncMock(),async_config_entry_first_refresh=AsyncMock(),start_ai_schedule=Mock()))
         with patch.dict(sys.modules,{"homeassistant":home,"homeassistant.const":ha_const,"homeassistant.helpers":helpers,"gas_price_forecast.coordinator":coordinator}):
             spec=importlib.util.spec_from_file_location("gas_price_forecast.integration_test",root/"custom_components/gas_price_forecast/__init__.py")
             spec.submodule_search_locations=None

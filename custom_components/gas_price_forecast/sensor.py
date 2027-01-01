@@ -92,6 +92,8 @@ class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
             attrs["live_evaluation"]={k:performance[k] for k in ("count","validated_count","mae","direction_accuracy") if k in performance}
         if self.kind in ("forecast","change_date"):
             attrs["forecasts"]=self.predictions
+            if self.kind=="forecast" and self.coordinator.config.get("ai_enabled"):
+                attrs["ai_news"]=self.data.get("ai_news",{})
             attrs["timing_note"]="First modeled horizon crossing the selected threshold; not an exact event date."
         return attrs
 
@@ -270,4 +272,5 @@ class SourceStatusSensor(GasEntity,SensorEntity):
                 "advanced_market_checked":self.data.get("advanced_checked"),
                 "forecast_mode":self.data.get("forecast_mode"),
                 "last_checked":self.data.get("updated_at"),
-                "history_storage":self.data.get("storage_counts",{})}
+                "history_storage":self.data.get("storage_counts",{}),
+                "ai_news":self.data.get("ai_news",{"status":"disabled"})}

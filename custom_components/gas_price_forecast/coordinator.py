@@ -12,6 +12,7 @@ from .forecast import shift
 from .engine import ForecastCache, active_market, refueling_recommendation, merge_market_observations
 from .learning import record_forecasts, evaluate_ledger
 from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME, WORKING_DAYS
+from .ai import daily_assistance, next_run
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -34,7 +35,31 @@ class GasCoordinator(DataUpdateCoordinator):
         self.market_error=None
         self.eia_test=None
         self.eia_test_lock=asyncio.Lock()
+        self._ai_unsub=None
+        self._ai_stopping=False
         super().__init__(hass,_LOGGER,name=f"{DOMAIN} {entry.title}",update_interval=timedelta(hours=self.config["refresh_hours"]))
+
+    def start_ai_schedule(self):
+        if self._ai_stopping or not self.config.get("forecast") or not self.config.get("ai_enabled"):
+            return
+        from homeassistant.helpers.event import async_track_point_in_utc_time
+        if self._ai_unsub:
+            self._ai_unsub()
+        self._ai_unsub=async_track_point_in_utc_time(self.hass,self._async_ai_scheduled,
+            next_run(datetime.now(timezone.utc),self.config.get("ai_time","12:30:00")))
+
+    async def _async_ai_scheduled(self, _now):
+        self._ai_unsub=None
+        if not self._ai_stopping:
+            self.start_ai_schedule()
+            await self.async_request_refresh()
+
+    async def async_shutdown(self):
+        self._ai_stopping=True
+        if self._ai_unsub:
+            self._ai_unsub()
+            self._ai_unsub=None
+        await super().async_shutdown()
 
     async def async_test_eia(self):
         if self.eia_test_lock.locked():
@@ -139,6 +164,12 @@ class GasCoordinator(DataUpdateCoordinator):
         if cfg["forecast"] and not local_stale:
             forecasts=await self.hass.async_add_executor_job(self.forecast_cache.build,self.history,active,day,cfg,mode,performance)
             self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,forecasts,self.observed,day,mode,cfg["threshold"],now,cfg["provider"])
+        ai_news={"status":"disabled"}
+        if cfg["forecast"] and cfg.get("ai_enabled"):
+            adjusted,ai_news=await daily_assistance(self.hass,self.database,self.entry.entry_id,cfg,
+                forecasts.get("regular",{}),self.observed.get("regular",{}),day,mode,datetime.now(timezone.utc))
+            if forecasts:
+                forecasts={"regular":adjusted}
         recommendation=refueling_recommendation(forecasts.get("regular",{}),now)
         indicator_specs=advanced_series(PADD[cfg["state"]])
         advanced_observations={kind:{"date":max(self.market[kind]),"value":self.market[kind][max(self.market[kind])],
@@ -152,4 +183,4 @@ class GasCoordinator(DataUpdateCoordinator):
             {"history":self.history,"market":archive_market,"cached":self.cached,"market_sources":self.market_sources,"observed":self.observed,"forecast_ledger":self.forecast_ledger,"advanced_checked":self.advanced_checked,"advanced_errors":self.advanced_errors},date.fromisoformat(now))
         return {"day":day,"prices":self.cached["prices"],"forecasts":forecasts,"latest":latest,
                 "aaa_error":aaa_error,"market_error":self.market_error,"local_stale":local_stale,
-                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"storage_counts":storage_counts,"history_days":{"regular":len(self.history.get("regular",{}))},"performance":performance,"recommendation":recommendation,"recommendation_fuel":"regular","advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}
+                "market_stale":market_stale,"market_states":states,"market_errors":errors,"forecast_mode":mode,"market_sources":self.market_sources,"updated_at":datetime.now(timezone.utc).isoformat(),"storage_counts":storage_counts,"ai_news":ai_news,"history_days":{"regular":len(self.history.get("regular",{}))},"performance":performance,"recommendation":recommendation,"recommendation_fuel":"regular","advanced_observations":advanced_observations,"advanced_status":advanced_status,"advanced_errors":self.advanced_errors if cfg.get("advanced_market",True) else {},"advanced_checked":self.advanced_checked}

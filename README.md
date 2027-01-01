@@ -17,6 +17,7 @@ Everything is configured through the Home Assistant interface. No YAML, separate
 - **Multi-horizon forecasts:** See estimated fuel prices for the next 1, 3, 7, and 14 days.
 - **Price-change predictions:** Identify expected increases, decreases, price trends, estimated changes, and the next significant change date.
 - **Refueling guidance:** Get a recommended action, the estimated number of days until a price increase, and the expected amount of that increase.
+- **Optional AI-assisted predictions:** Research timely energy news using an existing Google Gemini, OpenAI, or Anthropic Claude agent. Compare news-based forecasts against actual prices before allowing controlled adjustments.
 - **Independent SQLite history:** Retain local price and forecast learning records beyond Home Assistant Recorder's retention period.
 - **Adaptive forecasting:** Evaluate multiple prediction models against actual observations and learn from local price cycles and completed forecasts.
 - **Market monitoring:** Track crude oil, wholesale gasoline, and regional gasoline inventories, with optional supplemental market indicators.
@@ -148,6 +149,9 @@ Select your state and AAA metro area or statewide average. Regular gasoline is t
 | Use additional market indicators | On | Include supplemental regional prices, refinery activity, production, and demand when available. |
 | Minimum significant price change | $0.05/gal | Adjustable from $0.01 to $0.50 per gallon. |
 | Refresh interval | 6 hours | Adjustable from 3 to 24 hours; missing or stale core market sources are retried hourly. |
+| Enable AI-assisted predictions | Off | Optional news research; uses your configured AI provider and may incur API charges. |
+| AI news analysis agent | None | Compatible web-search-enabled AI Task or search-only conversation entity. |
+| Daily AI analysis time | 12:30 PM Eastern | User-configurable; Eastern daylight saving time handled automatically. |
 
 API keys are entered in their respective password fields. [Register for a free EIA key](https://www.eia.gov/opendata/register.php) or [request a free FRED key](https://fredaccount.stlouisfed.org/apikeys) if needed. Trading Economics requires a separate subscribed key. Never publish your Home Assistant configuration entry or API keys.
 
@@ -157,6 +161,20 @@ Use **Configure** to change options later, or add another integration instance f
 
 **Upgrading from 2.x:** Version 3.0.0 tracks regular gasoline exclusively. Existing regular entity IDs, settings, and saved regular forecasts are retained. Obsolete fuel-grade entities and integration-managed non-regular history are removed during setup; Home Assistant Recorder history is not explicitly purged. Back up your Home Assistant configuration before updating if you need the previous data.
 
+## Optional AI-assisted predictions
+
+Gas Price Forecast can supplement its existing statistical model with daily news about regional refinery disruptions, oil supply, severe weather, and unusual demand. This feature is disabled by default. It reuses an existing Home Assistant [OpenAI](https://www.home-assistant.io/integrations/openai_conversation/), [Google Gemini](https://www.home-assistant.io/integrations/google_generative_ai_conversation/), or [Anthropic Claude](https://www.home-assistant.io/integrations/anthropic/) integration; no new API key is required in Gas Price Forecast.
+
+1. In the chosen AI integration, configure an AI Task that supports data generation with web search enabled. Alternatively, configure a conversation agent with web search enabled and all Home Assistant AI tools disabled. Gemini search may require a dedicated search-only agent. Availability depends on Home Assistant version, provider and model; a standalone AI app or subscription is not an eligible Home Assistant agent.
+2. Open Gas Price Forecast → **Configure**, enable AI-assisted predictions, and select the detected agent.
+3. Choose the daily research time (Eastern Time, default **12:30 PM**). The scheduled refresh runs independently of the normal polling interval; a missed time is caught up on the next available refresh that day. There is at most one claimed request per location per Eastern calendar day, including failed or interrupted attempts, to avoid duplicate API charges. If the selected agent is unavailable, the standard forecast continues and another normal refresh can check its availability.
+
+The request sends the selected metro, state, petroleum region, and date to the selected AI provider, not API credentials or smart-home sensor data. The provider's own web-search location settings still apply; disable its home-location option if you do not want that additional location context. Search results are treated as untrusted: AI-reported source URLs, publication dates, scope, timing, and direction are screened; only a recognized primary source or two recognized independent news publishers qualify. Links and reports aren't independently retrieved or verified by the integration, and news can still be wrong. Requests time out and malformed, unsupported or failed responses fall back to the statistical forecast. The feature does not expose device-control tools or follow links itself.
+
+The model initially compares potential AI adjustments without changing the published forecast. Each horizon learns separately from exact target-date AAA observations, matched by market provider, AI agent, forecast mode and significance threshold. Candidate weights are selected using older comparisons and checked on later comparisons, purging overlapping training targets. At least 12 meaningful paired outcomes are needed (longer horizons may require more), and the adjustment is enabled only when both sets show at least a 5% MAE improvement without lower directional accuracy. It can use a 25% weight, or up to 50% with at least 24 comparisons. The raw modeled news signal is capped at $0.10/gal, so the applied adjustment cannot exceed $0.05/gal. No improvement is guaranteed.
+
+When a qualifying adjustment is applied, price and trend are recalculated together. The original numerical confidence and range are not falsely attributed to the adjusted forecast; the adjusted forecast is provisional until separately calibrated. The statistical model keeps learning from its own unchanged forecast ledger. AI news results, learning metrics and adjustments appear in attributes of the existing Price forecast and Data source status sensors. No new entities are created.
+
 ## Historical data and SQLite storage
 
 The integration stores its own SQLite 3 database at `/config/gas_price_forecast/gas_price_forecast.db` (relative to the Home Assistant configuration directory). The database is independent of Home Assistant Recorder, requires no additional dependencies, and survives HACS updates, restarts, and integration reloads.
@@ -165,11 +183,14 @@ The integration stores its own SQLite 3 database at `/config/gas_price_forecast/
 | --- | --- |
 | Regular gasoline prices and directly observed daily price changes | Indefinite |
 | Issued forecasts, model details, and completed forecast outcomes | Indefinite |
+| AI news reports and paired forecast learning outcomes | Indefinite |
 | Crude oil, wholesale gasoline, inventories, and supplemental market observations | Five years |
 
 Daily changes are calculated from consecutive directly observed AAA prices through the SQLite `daily_price_changes` view; missing prices are never interpolated. The database retains available records only, not historical data lost before the upgrade. Existing history and learning records migrate automatically from the integration's previous Home Assistant storage file. The previous file is removed only after the database transaction succeeds.
 
 The existing forecasting and live-learning windows are unchanged (up to 450 days of working history, with the model's existing training and evaluation limits). The archive stores longer-term data without loading it all into memory. The **Data source status** sensor includes `history_storage` counts for the archived observations and forecasts. The **Database size** diagnostic sensor reports the total shared database size, including any SQLite sidecar files, after each successful refresh. It measures the same database across all configured locations, not separate per-location allocations.
+
+Version 3.2.0 automatically adds the AI archive tables to existing SQLite databases. Back up your configuration before upgrading if you need to roll back to a previous database version.
 
 Removing a configured location in **Settings → Devices & services** deletes that location's database records. Removing the last location deletes the database and its associated SQLite files. Remove the integration's configured entries before uninstalling the code through HACS so Home Assistant can run the cleanup hook. Removing the integration does not purge Home Assistant Recorder or existing backups.
 

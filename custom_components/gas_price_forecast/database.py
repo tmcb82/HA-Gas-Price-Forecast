@@ -57,6 +57,35 @@ WHERE current.observed_price IS NOT NULL AND previous.observed_price IS NOT NULL
 """
 
 
+_AI_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_daily (
+    entry_id TEXT NOT NULL REFERENCES locations(entry_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(entry_id,day)
+);
+CREATE TABLE IF NOT EXISTS ai_trials (
+    entry_id TEXT NOT NULL REFERENCES locations(entry_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    horizon TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    threshold REAL NOT NULL,
+    target TEXT NOT NULL,
+    origin_price REAL NOT NULL,
+    baseline_change REAL NOT NULL,
+    candidate_change REAL NOT NULL,
+    applied_change REAL NOT NULL,
+    weight REAL NOT NULL,
+    actual_change REAL,
+    PRIMARY KEY(entry_id,day,horizon)
+);
+CREATE INDEX IF NOT EXISTS ai_trial_target ON ai_trials(entry_id,target) WHERE actual_change IS NULL;
+"""
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -81,11 +110,13 @@ class HistoryDatabase:
         with closing(sqlite3.connect(self.path, timeout=30)) as con:
             con.execute("PRAGMA foreign_keys=ON")
             version=con.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise sqlite3.DatabaseError("Unsupported Gas Price Forecast database version")
             if version == 0:
                 con.executescript(_SCHEMA)
-                con.execute("PRAGMA user_version=1")
+            if version<2:
+                con.executescript(_AI_SCHEMA)
+                con.execute("PRAGMA user_version=2")
                 con.commit()
             with con:
                 yield con
@@ -123,6 +154,12 @@ class HistoryDatabase:
         con.executemany("""INSERT INTO forecasts VALUES(?,?,?,?)
             ON CONFLICT(entry_id,forecast_key) DO UPDATE SET record=excluded.record
             WHERE record IS NOT excluded.record""",records)
+        # Score previously issued AI pairs even if AI assistance is later disabled.
+        con.execute("""UPDATE ai_trials SET actual_change=ROUND(
+            (SELECT observed_price FROM prices WHERE prices.entry_id=ai_trials.entry_id AND prices.day=ai_trials.target)-origin_price,4)
+            WHERE entry_id=? AND target<=? AND actual_change IS NULL AND EXISTS
+            (SELECT 1 FROM prices WHERE prices.entry_id=ai_trials.entry_id AND prices.day=ai_trials.target AND observed_price IS NOT NULL)""",
+            (entry_id,today.isoformat()))
 
     def _load(self, con, entry_id, provider, today):
         day=today.isoformat()
@@ -191,6 +228,62 @@ class HistoryDatabase:
             except OSError:
                 # A size diagnostic must not cause an otherwise successful poll to fail.
                 return None
+
+    def latest_ai(self, entry_id, day):
+        with _LOCK:
+            if self._closed:
+                return None
+            with self._connection() as con:
+                row=con.execute("SELECT day,agent,record FROM ai_daily WHERE entry_id=? AND day<=? ORDER BY day DESC LIMIT 1",(entry_id,day)).fetchone()
+                return {**json.loads(row[2]),"day":row[0],"agent":row[1]} if row else None
+
+    def claim_ai(self, entry_id, day, agent):
+        """Persist the one-attempt-per-day claim before making a paid request."""
+        with _LOCK:
+            if self._closed:
+                return False
+            with self._connection() as con:
+                return con.execute("INSERT OR IGNORE INTO ai_daily VALUES(?,?,?,?)",
+                    (entry_id,day,agent,_json({"status":"started"}))).rowcount==1
+
+    def complete_ai(self, entry_id, day, agent, result):
+        with _LOCK:
+            if self._closed:
+                return
+            with self._connection() as con:
+                con.execute("UPDATE ai_daily SET record=? WHERE entry_id=? AND day=? AND agent=?",
+                    (_json(result),entry_id,day,agent))
+
+    def ai_feedback(self, entry_id, day, observed, agent, provider, mode, threshold):
+        """Score exact target-day prices, retaining all paired trials indefinitely."""
+        cutoff=(date.fromisoformat(day)-timedelta(days=180)).isoformat()
+        with _LOCK:
+            if self._closed:
+                return []
+            with self._connection() as con:
+                pending=con.execute("SELECT day,horizon,target,origin_price FROM ai_trials WHERE entry_id=? AND actual_change IS NULL AND target<=? AND day>=?",(entry_id,day,cutoff)).fetchall()
+                updates=[]
+                for origin,horizon,target,price in pending:
+                    actual=observed.get(target)
+                    if actual is not None:
+                        updates.append((round(actual-price,4),entry_id,origin,horizon))
+                con.executemany("UPDATE ai_trials SET actual_change=? WHERE entry_id=? AND day=? AND horizon=? AND actual_change IS NULL",updates)
+                con.row_factory=sqlite3.Row
+                return [dict(row) for row in con.execute("""SELECT day,horizon,target,baseline_change,candidate_change,actual_change
+                    FROM ai_trials WHERE entry_id=? AND day>=? AND target<=? AND agent=? AND provider=? AND mode=? AND threshold=?
+                    AND actual_change IS NOT NULL ORDER BY day,horizon""",(entry_id,cutoff,day,agent,provider,mode,threshold))]
+
+    def record_ai_trials(self, entry_id, day, agent, provider, mode, threshold, trials):
+        """Freeze the first paired prediction for each analysis day and horizon."""
+        with _LOCK:
+            if self._closed:
+                return
+            with self._connection() as con:
+                con.executemany("""INSERT OR IGNORE INTO ai_trials
+                    (entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,baseline_change,candidate_change,applied_change,weight)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ((entry_id,day,h,agent,provider,mode,threshold,p["target"],p["origin_price"],p["baseline_change"],
+                      p["candidate_change"],p["applied_change"],p["weight"]) for h,p in trials.items()))
 
     def close(self):
         """Prevent an unloaded coordinator's in-flight poll from recreating data."""
