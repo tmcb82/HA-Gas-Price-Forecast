@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+from homeassistant.core import callback
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from homeassistant.const import UnitOfInformation
 from homeassistant.helpers.entity import EntityCategory
@@ -44,7 +46,7 @@ def grade_mode(data,fuel):
 async def async_setup_entry(hass,entry,async_add_entities):
     c=hass.data[DOMAIN][entry.entry_id]
     fuels=selected_fuels(c.config)
-    entities=[PriceSensor(c,f) for f in fuels]+[DatabaseSizeSensor(c)]
+    entities=[PriceSensor(c,f) for f in fuels]+[DatabaseSizeSensor(c),AIAssistedPredictionsSensor(c),LastSuccessfulAIUpdateSensor(c)]
     if c.config["forecast"]:
         for fuel in fuels:
             entities.extend([ExpectedChangeSensor(c,fuel),NextChangeDateSensor(c,fuel),ConfidenceSensor(c,fuel)])
@@ -300,6 +302,102 @@ class DatabaseSizeSensor(GasEntity,SensorEntity):
     @property
     def native_value(self):
         return self.data.get("storage_counts",{}).get("database_size_bytes")
+
+
+def ai_predictions_enabled(config):
+    return bool(config.get("forecast") and config.get("ai_enabled"))
+
+
+def elapsed_presentation(stamp, now):
+    """Return human-readable elapsed time and seconds until the next state change."""
+    try:
+        previous=datetime.fromisoformat(stamp)
+        if previous.tzinfo is None:
+            return None,None
+        elapsed=(now-previous).total_seconds()
+    except (TypeError,ValueError,OverflowError):
+        return None,None
+    if elapsed<0:
+        return "0 seconds",1-elapsed
+    for unit,label in ((86400,"day"),(3600,"hour"),(60,"minute"),(1,"second")):
+        if elapsed>=unit or unit==1:
+            count=int(elapsed//unit)
+            return f"{count} {label}{'' if count==1 else 's'}",max(.05,unit-elapsed%unit)
+
+
+class AIAssistedPredictionsSensor(GasEntity,SensorEntity):
+    _attr_entity_category=EntityCategory.DIAGNOSTIC
+    _attr_device_class=SensorDeviceClass.ENUM
+    _attr_options=["Enabled","Disabled"]
+
+    def __init__(self,c):
+        super().__init__(c,"ai_assisted_predictions","AI-Assisted Predictions","mdi:brain")
+
+    @property
+    def available(self):
+        # This state describes local configuration, not market/API connectivity.
+        return True
+
+    @property
+    def native_value(self):
+        return "Enabled" if ai_predictions_enabled(self.coordinator.config) else "Disabled"
+
+
+class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
+    _attr_entity_category=EntityCategory.DIAGNOSTIC
+
+    def __init__(self,c):
+        super().__init__(c,"last_successful_ai_assisted_update","Last Successful AI-Assisted Update","mdi:clock-outline")
+        self._age_unsub=None
+
+    @property
+    def available(self):
+        return True
+
+    @property
+    def last_success(self):
+        return getattr(self.coordinator,"last_successful_ai_update",None)
+
+    @property
+    def native_value(self):
+        value,_=elapsed_presentation(self.last_success,datetime.now(timezone.utc))
+        if value is None and ai_predictions_enabled(self.coordinator.config):
+            return COLLECTING_DATA
+        return value
+
+    @property
+    def extra_state_attributes(self):
+        return {"last_successful_update":self.last_success}
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(self._cancel_age_update)
+        self._schedule_age_update()
+
+    @callback
+    def _cancel_age_update(self):
+        if self._age_unsub is not None:
+            self._age_unsub()
+            self._age_unsub=None
+
+    @callback
+    def _schedule_age_update(self):
+        self._cancel_age_update()
+        _,delay=elapsed_presentation(self.last_success,datetime.now(timezone.utc))
+        if delay is not None:
+            from homeassistant.helpers.event import async_call_later
+            self._age_unsub=async_call_later(self.hass,delay,self._async_age_tick)
+
+    @callback
+    def _async_age_tick(self,_now):
+        self._age_unsub=None
+        self.async_write_ha_state()
+        self._schedule_age_update()
+
+    @callback
+    def _handle_coordinator_update(self):
+        super()._handle_coordinator_update()
+        self._schedule_age_update()
 
 
 class SourceStatusSensor(GasEntity,SensorEntity):

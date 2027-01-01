@@ -1,7 +1,7 @@
 """SQLite archive for independent, location-scoped history and learning."""
 from contextlib import closing, contextmanager
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -148,6 +148,19 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def successful_ai_timestamp(record):
+    """Return the UTC completion timestamp of a successful research report."""
+    if not isinstance(record,dict) or record.get("status") not in ("complete","no_evidence"):
+        return None
+    try:
+        stamp=datetime.fromisoformat(record.get("checked_at"))
+        if stamp.tzinfo is None:
+            return None
+        return stamp.astimezone(timezone.utc).isoformat()
+    except (TypeError,ValueError,OverflowError):
+        return None
+
+
 def _market_cutoff(today):
     try:
         return today.replace(year=today.year-5).isoformat()
@@ -288,7 +301,18 @@ class HistoryDatabase:
         ledger={key:json.loads(record) for key,record in con.execute(
             "SELECT forecast_key,record FROM forecasts WHERE entry_id=? AND origin BETWEEN ? AND ? ORDER BY origin,forecast_key",
             (entry_id,cutoff,day))}
+        # Search past failed/interrupted attempts for the last valid completion.
+        last_success=None
+        for (record,) in con.execute(
+            "SELECT record FROM ai_daily WHERE entry_id=? AND day<=? ORDER BY day DESC",(entry_id,day)):
+            try:
+                last_success=successful_ai_timestamp(json.loads(record))
+            except (TypeError,ValueError):
+                continue
+            if last_success is not None:
+                break
         return {"history":history,"observed":observed,"cached":cached,
+                "last_successful_ai_update":last_success,
                 "market":market,"provider":provider,"forecast_ledger":ledger,
                 "market_sources":metadata.get("market_sources") or {},
                 "advanced_checked":metadata.get("advanced_checked"),"advanced_errors":metadata.get("advanced_errors") or {}}

@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest.mock import AsyncMock, patch
 import asyncio
-from datetime import date,timedelta
+from datetime import date,datetime,timedelta,timezone
 from math import sin
 
 root=pathlib.Path(__file__).resolve().parents[1]
@@ -495,7 +495,8 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
             return types.SimpleNamespace(unique_id=f"entry_{key}",domain=domain,entity_id=f"{domain}.{key}",platform=platform)
         old=[row("regular_price"),row("regular_change_7"),row("regular_alert_rising","binary_sensor"),
              row("premium_price"),row("midgrade_alert_falling","binary_sensor"),row("diesel_price"),
-             row("action"),row("eia_test","button"),row("database_size"),row("unrelated",platform="other")]
+             row("action"),row("eia_test","button"),row("database_size"),row("ai_assisted_predictions"),
+             row("last_successful_ai_assisted_update"),row("unrelated",platform="other")]
         helpers.entity_registry=types.SimpleNamespace(async_get=lambda hass:registry,async_entries_for_config_entry=lambda r,k:old)
         coordinator=types.ModuleType("gas_price_forecast.coordinator")
         coordinator.GasCoordinator=Mock(return_value=types.SimpleNamespace(async_load=AsyncMock(),async_config_entry_first_refresh=AsyncMock(),start_ai_schedule=Mock()))
@@ -706,6 +707,9 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
         class Base:
             def __init__(self,c,key,name,icon):
                 self.coordinator=c
+                self.hass=object()
+                self.removers=[]
+                self.writes=0
                 self._attr_unique_id=f"entry_{key}"
                 self._attr_name=name
                 self._attr_icon=icon
@@ -715,6 +719,14 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
             @property
             def available(self):
                 return True
+            async def async_added_to_hass(self):
+                pass
+            def async_on_remove(self,action):
+                self.removers.append(action)
+            def async_write_ha_state(self):
+                self.writes+=1
+            def _handle_coordinator_update(self):
+                self.async_write_ha_state()
         class Sensor:
             pass
         ha_sensor=types.ModuleType("homeassistant.components.sensor")
@@ -727,7 +739,9 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
         ha_const.UnitOfInformation=types.SimpleNamespace(BYTES="B",MEBIBYTES="MiB")
         ha_entity=types.ModuleType("homeassistant.helpers.entity")
         ha_entity.EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic")
-        with patch.dict(sys.modules,{"homeassistant.components.sensor":ha_sensor,"homeassistant.const":ha_const,"homeassistant.helpers.entity":ha_entity,"gas_price_forecast.entity":gas_entity}):
+        ha_core=types.ModuleType("homeassistant.core")
+        ha_core.callback=lambda f:f
+        with patch.dict(sys.modules,{"homeassistant.components.sensor":ha_sensor,"homeassistant.const":ha_const,"homeassistant.helpers.entity":ha_entity,"homeassistant.core":ha_core,"gas_price_forecast.entity":gas_entity}):
             module=importlib.import_module("gas_price_forecast.sensor")
             try:
                 c=types.SimpleNamespace(config={**DEFAULTS,"state":"OH"},data={"recommendation":{"action":"Fill Up Now","days_until_increase":2,"expected_increase":.18},"recommendation_fuel":"regular"})
@@ -739,7 +753,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({e._attr_name:e.native_value for e in extras},{"Recommended Action":"Fill Up Now","Days Until Expected Increase":2,"Expected Price Increase":.18})
                 self.assertIn("entry_regular_confidence_7",{e._attr_unique_id for e in entities})
                 self.assertIn("entry_regular_expected_change",{e._attr_unique_id for e in entities})
-                expected={"entry_regular_price","entry_regular_expected_change","entry_action","entry_days_until_increase","entry_expected_increase","entry_source_status","entry_database_size","entry_oil","entry_wholesale","entry_supply"}
+                expected={"entry_regular_price","entry_regular_expected_change","entry_action","entry_days_until_increase","entry_expected_increase","entry_source_status","entry_database_size","entry_ai_assisted_predictions","entry_last_successful_ai_assisted_update","entry_oil","entry_wholesale","entry_supply"}
                 expected.update(f"entry_regular_{kind}_7" for kind in ("trend","change","change_date","confidence","forecast"))
                 expected.update(f"entry_regular_price_{h}" for h in (1,3,7,14))
                 self.assertEqual({e._attr_unique_id for e in entities},expected)
@@ -763,7 +777,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),all_entities.extend)
                 ids={e._attr_unique_id:e for e in all_entities}
                 self.assertEqual(len(all_entities),len(ids))
-                self.assertEqual(len(all_entities),63)
+                self.assertEqual(len(all_entities),65)
                 for f,v in (("regular",3),("midgrade",3.5),("premium",4),("diesel",4.5)):
                     self.assertEqual(ids[f"entry_{f}_price"].native_value,v)
                     self.assertIn(f"entry_{f}_confidence_7",ids)
@@ -814,7 +828,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.config["forecast"]=False
                 only=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),only.extend)
-                self.assertEqual({e._attr_unique_id for e in only},{"entry_diesel_price","entry_database_size"})
+                self.assertEqual({e._attr_unique_id for e in only},{"entry_diesel_price","entry_database_size","entry_ai_assisted_predictions","entry_last_successful_ai_assisted_update"})
                 c.config.update(fuels=["regular"],forecast=True)
                 c.data.pop("recommendations")
                 c.data.pop("prices")
@@ -871,10 +885,60 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(db_size.native_value)
                 c.data["storage_counts"]={"database_size_bytes":524288}
                 self.assertEqual(db_size.native_value,524288)
+                ai_status=by_key["ai_assisted_predictions"]
+                age=by_key["last_successful_ai_assisted_update"]
+                self.assertEqual(ai_status._attr_name,"AI-Assisted Predictions")
+                self.assertEqual(age._attr_name,"Last Successful AI-Assisted Update")
+                self.assertEqual(ai_status._attr_entity_category,"diagnostic")
+                self.assertEqual(age._attr_entity_category,"diagnostic")
+                self.assertEqual(ai_status.native_value,"Disabled")
+                self.assertIsNone(age.native_value)
+                c.config["ai_enabled"]=True
+                self.assertEqual(ai_status.native_value,"Enabled")
+                self.assertEqual(age.native_value,"Collecting data")
+                c.config["forecast"]=False
+                self.assertEqual(ai_status.native_value,"Disabled")
+                c.config["forecast"]=True
+                stamp=datetime(2027,1,1,17,30,tzinfo=timezone.utc)
+                c.last_successful_ai_update=stamp.isoformat()
+                for seconds,state,delay in ((0,"0 seconds",1),(1,"1 second",1),(59.5,"59 seconds",.5),
+                    (60,"1 minute",60),(3599,"59 minutes",1),(3600,"1 hour",3600),
+                    (86399,"23 hours",1),(86400,"1 day",86400),(172800,"2 days",86400)):
+                    self.assertEqual(module.elapsed_presentation(stamp.isoformat(),stamp+timedelta(seconds=seconds)),(state,delay))
+                self.assertEqual(module.elapsed_presentation("2027-01-01",stamp),(None,None))
+                self.assertEqual(age.extra_state_attributes,{"last_successful_update":stamp.isoformat()})
+                # Verify a local timer, transition to minutes, replacement on
+                # coordinator refresh, and cancellation when the entity unloads.
+                from unittest.mock import Mock
+                ha_event=types.ModuleType("homeassistant.helpers.event")
+                cancelled=[]
+                def schedule(hass,delay,action):
+                    token=object()
+                    return lambda:cancelled.append(token)
+                ha_event.async_call_later=Mock(side_effect=schedule)
+                with patch.dict(sys.modules,{"homeassistant.helpers.event":ha_event}),patch.object(module,"datetime",wraps=datetime) as clock:
+                    clock.now.return_value=stamp+timedelta(seconds=59.5)
+                    await age.async_added_to_hass()
+                    self.assertEqual(age.native_value,"59 seconds")
+                    self.assertEqual(ha_event.async_call_later.call_args.args[1],.5)
+                    clock.now.return_value=stamp+timedelta(seconds=60)
+                    age._async_age_tick(clock.now.return_value)
+                    self.assertEqual(age.writes,1)
+                    self.assertEqual(age.native_value,"1 minute")
+                    self.assertEqual(ha_event.async_call_later.call_args.args[1],60)
+                    age._handle_coordinator_update()
+                    self.assertEqual(len(cancelled),1)
+                    self.assertEqual(age.writes,2)
+                    for remove in age.removers:
+                        remove()
+                    self.assertEqual(len(cancelled),2)
+                    self.assertIsNone(age._age_unsub)
+                    c.config["ai_enabled"]=False
+                    self.assertEqual(age.native_value,"1 minute")
                 c.config={**DEFAULTS,"forecast":False}
                 entities=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)
-                self.assertEqual({e._attr_unique_id for e in entities},{"entry_regular_price","entry_database_size"})
+                self.assertEqual({e._attr_unique_id for e in entities},{"entry_regular_price","entry_database_size","entry_ai_assisted_predictions","entry_last_successful_ai_assisted_update"})
             finally:
                 sys.modules.pop("gas_price_forecast.sensor",None)
 

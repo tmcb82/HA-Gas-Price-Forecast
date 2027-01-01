@@ -196,6 +196,28 @@ class AIDatabaseTests(unittest.TestCase):
             self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],3)
             self.assertEqual(con.execute("SELECT fuel,actual_change FROM ai_trials ORDER BY fuel").fetchall(),[("diesel",.2),("regular",-.05)])
 
+    def test_last_successful_ai_update_survives_failure_and_restart(self):
+        self.assertIsNone(self.db.load_or_migrate("columbus","eia",None,date.fromisoformat(DAY))["last_successful_ai_update"])
+        days=("2026-12-27","2026-12-28","2026-12-29","2026-12-30",DAY)
+        results=(
+            {"status":"complete","checked_at":"2026-12-27T17:30:00+00:00"},
+            {"status":"no_evidence","checked_at":"2026-12-28T12:30:00-05:00"},
+            {"status":"failed","checked_at":"2026-12-29T17:30:00+00:00"},
+            {"status":"complete","checked_at":"invalid"},
+            {"status":"started"},
+        )
+        for day,result in zip(days,results):
+            self.assertTrue(self.db.claim_ai("columbus",day,AGENT))
+            self.db.complete_ai("columbus",day,AGENT,result)
+        reopened=HistoryDatabase(self.path)
+        saved=reopened.load_or_migrate("columbus","fred",None,date.fromisoformat(DAY))
+        self.assertEqual(saved["last_successful_ai_update"],"2026-12-28T17:30:00+00:00")
+        self.assertIsNone(reopened.load_or_migrate("cleveland","eia",None,date.fromisoformat(DAY))["last_successful_ai_update"])
+        tomorrow=date(2027,1,2)
+        self.assertTrue(reopened.claim_ai("columbus",tomorrow.isoformat(),"conversation.gemini"))
+        reopened.complete_ai("columbus",tomorrow.isoformat(),"conversation.gemini",{"status":"complete","checked_at":"2027-01-02T18:00:00+00:00"})
+        self.assertEqual(reopened.load_or_migrate("columbus","eia",None,tomorrow)["last_successful_ai_update"],"2027-01-02T18:00:00+00:00")
+
     def test_claim_and_trial_immutable_after_restart(self):
         self.assertTrue(self.db.claim_ai("columbus",DAY,AGENT))
         other=HistoryDatabase(self.path)

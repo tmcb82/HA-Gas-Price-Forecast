@@ -12,7 +12,7 @@ from .sources import aaa, markets, error_message, probe_eia_api, advanced_market
 from .forecast import shift
 from .engine import ForecastCache, active_market, refueling_recommendation, merge_market_observations, fuel_modes
 from .learning import record_forecasts, evaluate_ledger
-from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME, WORKING_DAYS
+from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME, WORKING_DAYS, successful_ai_timestamp
 from .ai import daily_assistance, next_run
 
 _LOGGER=logging.getLogger(__name__)
@@ -36,6 +36,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.market_error=None
         self.storage_error=None
         self.eia_test=None
+        self.last_successful_ai_update=None
         self.eia_test_lock=asyncio.Lock()
         self._ai_unsub=None
         self._ai_stopping=False
@@ -86,6 +87,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.cached=saved.get("cached")
         self.observed=saved.get("observed",{})
         self.forecast_ledger=saved.get("forecast_ledger",{})
+        self.last_successful_ai_update=saved.get("last_successful_ai_update")
         if self.cached and self.cached.get("day"):
             fuels=selected_fuels(self.config)
             prices={f:v for f,v in self.cached.get("prices",{}).items() if f in fuels and "current" in v}
@@ -184,6 +186,11 @@ class GasCoordinator(DataUpdateCoordinator):
                 adjusted,info=await daily_assistance(self.hass,self.database,self.entry.entry_id,cfg,
                     forecasts.get(fuel,{}),self.observed.get(fuel,{}),day,modes[fuel],checked_at,fuel)
                 ai_by_fuel[fuel]=info
+                # Research results are persisted by daily_assistance before use.
+                # Keep the most recent success independent of later failures.
+                stamp=successful_ai_timestamp(info.get("analysis"))
+                if stamp and (not self.last_successful_ai_update or stamp>self.last_successful_ai_update):
+                    self.last_successful_ai_update=stamp
                 if fuel in forecasts:
                     forecasts[fuel]=adjusted
         recommendations={f:refueling_recommendation(forecasts.get(f,{}),now) for f in fuels}
