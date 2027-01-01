@@ -41,12 +41,14 @@ def next_run(now, setting):
     return scheduled.astimezone(timezone.utc)
 
 
-def discover_agents(hass):
+def discover_agents(hass,agent_id=None):
     """Only configured provider entities with search enabled and no HA control."""
     from homeassistant.helpers import entity_registry as er
     result={}
-    for item in er.async_get(hass).entities.values():
-        if item.platform not in PROVIDERS or item.disabled_by is not None or not item.config_entry_id:
+    entities=er.async_get(hass).entities
+    candidates=entities.values() if agent_id is None else (entities.get(agent_id),)
+    for item in candidates:
+        if item is None or item.platform not in PROVIDERS or item.disabled_by is not None or not item.config_entry_id:
             continue
         entity_id=item.entity_id
         domain=entity_id.split(".",1)[0]
@@ -117,7 +119,7 @@ def _publisher(url):
         return None
     try:
         parsed=urlsplit(url)
-        if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in (None,443):
+        if parsed.scheme!="https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.port not in (None,443):
             return None
         host=parsed.hostname.lower().rstrip(".")
     except ValueError:
@@ -147,12 +149,13 @@ def parse_research(raw,day):
         title=event.get("title")
         # Older reports addressed regular gasoline only. Never infer diesel relevance.
         fuel_types=event.get("fuel_types",["regular"])
-        if not isinstance(fuel_types,list) or not fuel_types or any(f not in ("gasoline","diesel","regular") for f in fuel_types):
+        if not isinstance(fuel_types,list) or not 1<=len(fuel_types)<=3 or any(f not in ("gasoline","diesel","regular") for f in fuel_types):
             continue
         fuel_types=sorted(set(fuel_types))
         onset=event.get("onset_days"); through=event.get("through_days")
         direct=event.get("direction"); strength=event.get("strength"); scope=event.get("scope")
-        if (not isinstance(title,str) or not title.strip() or direct not in ("increase","decrease") or
+        if (not isinstance(title,str) or len(title)>2048 or not title.strip() or
+                any(ord(c)<32 or ord(c)==127 for c in title) or direct not in ("increase","decrease") or
                 not isinstance(strength,str) or strength not in STRENGTH or scope not in ("regional","national","global") or
                 type(onset) is not int or type(through) is not int or not 0<=onset<=through<=14):
             continue
@@ -163,8 +166,11 @@ def parse_research(raw,day):
             if not isinstance(source,dict):
                 continue
             url=source.get("url"); publisher=_publisher(url)
+            published_text=source.get("published")
+            if not isinstance(published_text,str) or len(published_text)!=10:
+                continue
             try:
-                published=date.fromisoformat(source.get("published",""))
+                published=date.fromisoformat(published_text)
             except (ValueError,TypeError):
                 continue
             if publisher and cutoff<=published<=today and publisher not in publishers:
@@ -176,7 +182,7 @@ def parse_research(raw,day):
         key=title.strip()[:240].casefold()
         # Ignore query/fragment variants of the same article, but do not fetch
         # AI-generated URLs or assume a matching hostname proves authenticity.
-        links={urlsplit(source["url"]).hostname.lower().rstrip(".")+urlsplit(source["url"]).path.rstrip("/")
+        links={urlsplit(source["url"]).hostname.lower().rstrip(".").removeprefix("www.")+urlsplit(source["url"]).path.rstrip("/")
                for source in sources}
         if key in seen or links.intersection(seen):
             continue
@@ -283,7 +289,7 @@ async def daily_assistance(hass,database,entry_id,config,baseline,observed,origi
     async def db(method,*args):
         return await hass.async_add_executor_job(method,*args)
     try:
-        compatible=discover_agents(hass).get(agent)
+        compatible=discover_agents(hass,agent).get(agent)
         if not compatible or not compatible["available"]:
             return baseline,{**info,"status":"agent_unavailable"}
         info["provider"]=compatible["provider"]
@@ -291,7 +297,7 @@ async def daily_assistance(hass,database,entry_id,config,baseline,observed,origi
         if due and (not analysis or analysis["day"]!=day):
             if await db(database.claim_ai,entry_id,day,agent):
                 try:
-                    current=discover_agents(hass).get(agent)
+                    current=discover_agents(hass,agent).get(agent)
                     if not current or not current["available"]:
                         result={"status":"agent_unavailable"}
                     else:

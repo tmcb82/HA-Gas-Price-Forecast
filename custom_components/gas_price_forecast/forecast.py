@@ -71,38 +71,56 @@ def features(local, market, day, provider, profile=None):
         cyc_prob if cyc_prob is not None else 0,float(cyc_prob is not None),
     ]+[float(v is not None) for v in retail+oil_d+wholesale+[stocks]+extras]
 
-def fit(rows, ridge=3.0):
-    # Ridge normal equations, partial-pivot Gaussian elimination.
-    n=len(rows[0][0])+1
-    a=[[0.0]*(n+1) for _ in range(n)]
-    for x,y in rows:
-        x=[1.0]+x
-        for i,xi in enumerate(x):
-            if not xi:
-                continue
-            row=a[i]
-            row[-1]+=xi*y
-            # Sparse/missing features contribute zero. Keep the same sum order.
-            for j in range(i,n):
-                row[j]+=xi*x[j]
-    for i in range(n):
-        for j in range(i):
-            a[i][j]=a[j][i]
-    for i in range(1,n):
-        a[i][i]+=ridge
-    for i in range(n):
-        pivot=max(range(i,n),key=lambda j:abs(a[j][i]))
-        a[i],a[pivot]=a[pivot],a[i]
-        p=a[i][i]
-        if abs(p)<1e-10:
-            return [0.0]*n
-        a[i]=[v/p for v in a[i]]
-        for j in range(n):
-            if i==j: continue
-            factor=a[j][i]
-            if factor:
-                a[j]=[u-factor*v for u,v in zip(a[j],a[i])]
-    return [r[-1] for r in a]
+class _PrefixRidge:
+    """Reuse normal equations for nested chronological training prefixes."""
+
+    def __init__(self,n):
+        self.n=n
+        self.matrix=[[0.0]*(n+1) for _ in range(n)]
+        self.count=0
+
+    def fit(self,rows,ridge=3.0):
+        n=self.n
+        if len(rows)<self.count:
+            raise ValueError("Ridge training prefixes must be nondecreasing")
+        # All rolling folds are prefixes of the same ordered sample stream.
+        # Accumulate each new row once in the original floating-point order.
+        for x,y in rows[self.count:]:
+            x=[1.0]+x
+            for i,xi in enumerate(x):
+                if not xi:
+                    continue
+                row=self.matrix[i]
+                row[-1]+=xi*y
+                for j in range(i,n):
+                    row[j]+=xi*x[j]
+        self.count=len(rows)
+        # Mirror and solve a copy: regularization and elimination must not
+        # modify the accumulated sufficient statistics for later folds.
+        a=[row[:] for row in self.matrix]
+        for i in range(n):
+            for j in range(i):
+                a[i][j]=a[j][i]
+        for i in range(1,n):
+            a[i][i]+=ridge
+        for i in range(n):
+            pivot=max(range(i,n),key=lambda j:abs(a[j][i]))
+            a[i],a[pivot]=a[pivot],a[i]
+            p=a[i][i]
+            if abs(p)<1e-10:
+                return [0.0]*n
+            a[i]=[v/p for v in a[i]]
+            for j in range(n):
+                if i==j: continue
+                factor=a[j][i]
+                if factor:
+                    a[j]=[u-factor*v for u,v in zip(a[j],a[i])]
+        return [r[-1] for r in a]
+
+
+def fit(rows,ridge=3.0):
+    return _PrefixRidge(len(rows[0][0])+1).fit(rows,ridge)
+
 
 def predict(coef,x):
     return sum(a*b for a,b in zip(coef,[1.0]+x))
@@ -182,20 +200,21 @@ def forecast(local, market, day, provider, threshold, force_provisional=False, l
                 if sum(len(test) for _,test in folds)>=6:
                     confidence_reason="market_data_unavailable" if force_provisional else "unvalidated"
                 if not force_provisional:
+                    ridge_fit=_PrefixRidge(len(xs[day])+1)
                     for fold_train,test in folds:
-                        coef=fit(fold_train)
+                        coef=ridge_fit.fit(fold_train)
                         scored.extend((candidates(d,h,coef),y) for d,x,y in test)
                     if len(scored)>=6:
                         confidence_reason=None
                         weights=choose_weights(scored)
                         holdout_weights=dict(weights)
                         # Validate frozen weights on the independent terminal holdout.
-                        holdout_coef=fit(train)
+                        holdout_coef=ridge_fit.fit(train)
                         holdout=[(candidates(d,h,holdout_coef),y) for d,x,y in validation_samples]
                         base_errors=[y-blend(c,weights) for c,y in holdout]
                         baseline_mae=mean(abs(y) for c,y in holdout)
                         validation_mae=mean(abs(e) for e in base_errors)
-                        current_candidates=candidates(day,h,fit([(x,y) for d,x,y in samples]))
+                        current_candidates=candidates(day,h,ridge_fit.fit([(x,y) for d,x,y in samples]))
                         # Keep baseline when the selected model has no demonstrated lift.
                         if validation_mae>baseline_mae:
                             weights={"persistence":1.0}

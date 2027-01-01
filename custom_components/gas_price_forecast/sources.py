@@ -15,7 +15,7 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/3.3.7 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.3.8 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -33,10 +33,10 @@ def number(s):
         return None
 
 class Tables(HTMLParser):
-    def __init__(self, html):
+    def __init__(self, html, collect_text=True):
         super().__init__(convert_charrefs=True)
         self.tables = []
-        self.text = []
+        self.text = [] if collect_text else None
         self.title = STATEWIDE
         self.heading = None
         self.stack = []
@@ -56,7 +56,8 @@ class Tables(HTMLParser):
                 t["cell"]=[]
 
     def handle_data(self, data):
-        self.text.append(data)
+        if self.text is not None:
+            self.text.append(data)
         if self.heading is not None:
             self.heading.append(data)
         if self.stack and self.stack[-1]["cell"] is not None:
@@ -129,7 +130,7 @@ def parse_aaa(html):
 
 def parse_eia_daily(html):
     result = {}
-    for _, table in Tables(html).tables:
+    for _, table in Tables(html,collect_text=False).tables:
         for row in table:
             if len(row) != 6:
                 continue
@@ -150,7 +151,7 @@ def parse_eia_daily(html):
 
 def parse_eia_weekly(html):
     result = {}
-    for _, table in Tables(html).tables:
+    for _, table in Tables(html,collect_text=False).tables:
         for row in table:
             if not row or not re.fullmatch(r"\d{4}-[A-Za-z]{3}", row[0]):
                 continue
@@ -447,7 +448,7 @@ class EiaRequestGate:
             try:
                 return await eia_api(session,series,executor,key,weekly,today,route=route)
             except SourceError as exc:
-                if str(exc).startswith(("api.eia.gov: HTTP 403", "api.eia.gov: HTTP 429")):
+                if str(exc).startswith(("api.eia.gov: HTTP 401","api.eia.gov: HTTP 403","api.eia.gov: HTTP 429")):
                     self.denial = str(exc)
                 raise
 
@@ -470,39 +471,54 @@ def parse_te_history(rows):
         raise SourceError("Trading Economics history unavailable for this plan")
     return result
 
-async def te_markets(session, key, wholesale):
-    rows = await fetch(session, TE_URL + "/markets/commodities", {"c":key}, json=True)
-    if not isinstance(rows, list):
+def te_symbols(rows):
+    if not isinstance(rows,list):
         raise SourceError("Trading Economics credentials or plan rejected")
-    symbols = {}
+    symbols={}
     for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(row,dict):
             continue
-        row = {k.lower():v for k,v in row.items()}
-        name = str(row.get("name","")).lower()
-        path = str(row.get("url","")).rstrip("/").lower()
-        if name == "crude oil" or path.endswith("/commodity/crude-oil"):
-            symbols["oil"] = row.get("symbol")
-        if name == "gasoline" or path.endswith("/commodity/gasoline"):
-            symbols["wholesale"] = row.get("symbol")
-    if not symbols.get("oil"):
-        raise SourceError("Trading Economics crude oil symbol unavailable")
-    today = date.today()
-    async def history(kind):
-        symbol = symbols.get(kind)
-        if not symbol or not re.fullmatch(r"[A-Za-z0-9:._-]+", symbol):
-            raise SourceError("Trading Economics symbol unavailable")
-        rows = await fetch(session, TE_URL + "/markets/historical/" + symbol,
-                           {"c":key,"d1":(today-timedelta(days=400)).isoformat(),"d2":today.isoformat()}, json=True)
-        return parse_te_history(rows)
-    oil = await history("oil")
-    gasoline = {}
-    if wholesale:
+        row={k.lower():v for k,v in row.items()}
+        name=str(row.get("name","")).lower()
+        path=str(row.get("url","")).rstrip("/").lower()
+        if name=="crude oil" or path.endswith("/commodity/crude-oil"):
+            symbols["oil"]=row.get("symbol")
+        if name=="gasoline" or path.endswith("/commodity/gasoline"):
+            symbols["wholesale"]=row.get("symbol")
+    return symbols
+
+
+async def te_markets(session,key,wholesale,executor=None,today=None):
+    """Retrieve each subscribed commodity independently, retaining partial data."""
+    executor=executor or asyncio.to_thread
+    today=today or date.today()
+    loop=asyncio.get_running_loop()
+    last_request=loop.time()
+    rows=await fetch(session,TE_URL+"/markets/commodities",{"c":key},json=True)
+    symbols=await executor(te_symbols,rows)
+    result={"series":{},"sources":{},"errors":{}}
+    kinds=("oil","wholesale") if wholesale else ("oil",)
+    for kind in kinds:
+        symbol=symbols.get(kind)
+        if not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,127}",symbol):
+            result["errors"][kind]="Trading Economics symbol unavailable"
+            continue
+        # Keep successive requests at least 200ms apart.
+        await asyncio.sleep(max(0,.2-(loop.time()-last_request)))
+        last_request=loop.time()
         try:
-            gasoline = await history("wholesale")
-        except SourceError:
-            pass
-    return oil, gasoline
+            rows=await fetch(session,TE_URL+"/markets/historical/"+symbol,
+                {"c":key,"d1":(today-timedelta(days=400)).isoformat(),"d2":today.isoformat()},json=True)
+            result["series"][kind]=await executor(parse_te_history,rows)
+            result["sources"][kind]="Trading Economics"
+        except Exception as exc:
+            result["errors"][kind]=error_message(exc)
+            if isinstance(exc,SourceError) and str(exc).startswith("api.tradingeconomics.com: HTTP 429"):
+                for pending in kinds[kinds.index(kind)+1:]:
+                    result["errors"][pending]="Trading Economics rate limited; request deferred"
+                break
+    return result
+
 
 def published_observations(series, today):
     end=today.isoformat()
@@ -587,7 +603,7 @@ async def markets(session, config, executor, today=None, weekly_report=None):
     gasoline=any(f in GASOLINE_FUELS for f in fuels)
     diesel="diesel" in fuels
     if config["provider"] == "trading_economics":
-        tasks["te"] = te_markets(session, config.get("api_key",""), config["wholesale"] and gasoline)
+        tasks["te"] = te_markets(session,config.get("api_key",""),config["wholesale"] and gasoline,executor,today)
     else:
         tasks["oil"] = eia_resilient(session, "RWTC", executor,**spot_kwargs)
         if config["wholesale"] and gasoline:
@@ -601,21 +617,17 @@ async def markets(session, config, executor, today=None, weekly_report=None):
         tasks["diesel_supply"]=eia_resilient(session,f"WDISTP{PADD[config['state']]}1",executor,weekly=True,**weekly_kwargs)
     results = await asyncio.gather(*tasks.values(), return_exceptions=True)
     for kind,result in zip(tasks,results):
+        if isinstance(result,asyncio.CancelledError):
+            raise result
         if isinstance(result,Exception):
             errors["oil" if kind=="te" else kind] = error_message(result)
             if kind=="te" and config["wholesale"] and gasoline:
                 errors["wholesale"] = "Trading Economics market request failed"
             continue
         if kind=="te":
-            oil,gas = result
-            series["oil"] = oil
-            sources["oil"] = "Trading Economics"
-            if config["wholesale"] and gasoline:
-                if gas:
-                    series["wholesale"] = gas
-                    sources["wholesale"] = "Trading Economics"
-                else:
-                    errors["wholesale"] = "Trading Economics gasoline series unavailable"
+            series.update(result["series"])
+            sources.update(result["sources"])
+            errors.update(result["errors"])
         else:
             data, source, warning = result
             if data:
@@ -711,7 +723,7 @@ async def advanced_markets(session, cfg, executor, today, existing, base_errors,
     jobs={"report":get_report()}
     if gasoline:
         jobs["regional_price"]=get_regional()
-    denied=any("api.eia.gov: HTTP 403" in str(v) or "api.eia.gov: HTTP 429" in str(v) for v in base_errors.values())
+    denied=any(any(f"api.eia.gov: HTTP {code}" in str(v) for code in (401,403,429)) for v in base_errors.values())
     # Gradually fill historical data without multiplying polling traffic.
     if eia_key and not denied:
         kinds=list(specs)
@@ -726,6 +738,8 @@ async def advanced_markets(session, cfg, executor, today, existing, base_errors,
             jobs["history:"+kind]=get_history()
     results=await asyncio.gather(*jobs.values(),return_exceptions=True)
     for name,value in zip(jobs,results):
+        if isinstance(value,asyncio.CancelledError):
+            raise value
         if isinstance(value,Exception):
             report["errors"][name]=error_message(value)
             continue

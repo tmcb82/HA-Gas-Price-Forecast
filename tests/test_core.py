@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 import asyncio
 from datetime import date,datetime,timedelta,timezone
-from math import sin
+from math import sin,cos
 
 root=pathlib.Path(__file__).resolve().parents[1]
 pkg=types.ModuleType("gas_price_forecast")
@@ -66,6 +66,13 @@ class ForecastTest(unittest.TestCase):
     def test_ridge(self):
         rows=[([i],2*i+3) for i in range(1,30)]
         self.assertAlmostEqual(predict(fit(rows,.0001),[30]),63,places=3)
+    def test_incremental_ridge_prefix_matches_independent_fits(self):
+        from gas_price_forecast.forecast import _PrefixRidge
+        rows=[([sin(i/7),float(i%4==0),0.0,i/100],cos(i/5)) for i in range(100)]
+        fitter=_PrefixRidge(5)
+        for size in (25,47,80,100):
+            self.assertEqual(fitter.fit(rows[:size]),fit(rows[:size]))
+
     def test_future_data_not_used(self):
         local={"2026-12-31":3,"2026-12-24":2.9}
         a=forecast(local,{},"2026-12-31","eia",.05)
@@ -95,6 +102,38 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             result=await markets(None,{**DEFAULTS,"state":"OH","provider":"trading_economics"},asyncio.to_thread)
         self.assertIn("supply",result["series"])
         self.assertIn("401",result["errors"]["oil"])
+
+    async def test_trading_economics_history_failures_are_independent(self):
+        config={**DEFAULTS,"provider":"trading_economics","state":"OH","regional":False,"wholesale":True}
+        now=date(2027,1,1)
+        catalog=[{"Name":"Crude Oil","Symbol":"CL:COM"},{"Name":"Gasoline","Symbol":"XB:COM"}]
+        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(side_effect=[catalog,SourceError("api.tradingeconomics.com: HTTP 403"),[{"Date":"2027-01-01","Close":2.2}]])) as fetcher:
+            result=await markets(None,config,asyncio.to_thread,today=now)
+        self.assertEqual(result["series"],{"wholesale":{"2027-01-01":2.2}})
+        self.assertEqual(result["sources"],{"wholesale":"Trading Economics"})
+        self.assertIn("403",result["errors"]["oil"])
+        self.assertEqual(fetcher.await_args.kwargs["json"],True)
+        self.assertEqual(fetcher.await_args.args[2]["d2"],now.isoformat())
+
+    async def test_trading_economics_rejects_path_like_symbols_and_defers_after_rate_limit(self):
+        config={**DEFAULTS,"provider":"trading_economics","state":"OH","regional":False,"wholesale":True}
+        now=date(2027,1,1)
+        catalog=[{"Name":"Crude Oil","Symbol":".."},{"Name":"Gasoline","Symbol":"XB:COM"}]
+        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(side_effect=[catalog,[{"Date":"2027-01-01","Close":2.2}]])) as fetcher:
+            result=await markets(None,config,asyncio.to_thread,today=now)
+        self.assertEqual(fetcher.await_count,2)
+        self.assertEqual(result["series"],{"wholesale":{"2027-01-01":2.2}})
+        self.assertIn("symbol",result["errors"]["oil"])
+        catalog[0]["Symbol"]="CL:COM"
+        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(side_effect=[catalog,SourceError("api.tradingeconomics.com: HTTP 429")])) as fetcher:
+            result=await markets(None,config,asyncio.to_thread,today=now)
+        self.assertEqual(fetcher.await_count,2)
+        self.assertIn("deferred",result["errors"]["wholesale"])
+
+    async def test_market_child_cancellation_propagates(self):
+        with patch("gas_price_forecast.sources.eia_resilient",new=AsyncMock(side_effect=asyncio.CancelledError)):
+            with self.assertRaises(asyncio.CancelledError):
+                await markets(None,{**DEFAULTS,"state":"OH"},asyncio.to_thread,today=date(2027,1,1))
 
     async def test_both_endpoints_fail(self):
         with patch("gas_price_forecast.sources.eia",new=AsyncMock(side_effect=SourceError("HTTP 403"))),patch("gas_price_forecast.sources.fetch",new=AsyncMock(side_effect=SourceError("timeout"))):
@@ -262,6 +301,15 @@ class EIADiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(SourceError):
                     await gate.call(None,series,asyncio.to_thread,"test-key",weekly,date(2026,12,31),"native")
             api.assert_awaited_once()
+
+    async def test_gate_defers_after_unauthorized_and_rate_limit(self):
+        for code in (401,429):
+            gate=EiaRequestGate()
+            with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError(f"api.eia.gov: HTTP {code}"))) as api:
+                for series in ("RWTC","EER_EPMRU_PF4_Y35NY_DPG"):
+                    with self.assertRaises(SourceError):
+                        await gate.call(None,series,asyncio.to_thread,"mock-key",False,date(2027,1,1),"native")
+                api.assert_awaited_once()
 
     def test_wpsr_exact_weekly_stock_series(self):
         csv="Release_Date,Date,Description,Sourcekey,Frequency,Value,Units,Suppression_Flag\n2026-12-30,2026-12-25,Midwest,WGTSTP21,Weekly,48831.0,thousand barrels,\n2026-12-30,2026-12-25,Midwest,WGTSTP21,4-Week,49092.0,thousand barrels,\n2026-12-30,2026-12-25,Other,WGTSTP31,Weekly,99999,thousand barrels,\n2026-12-30,2026-12-26,Midwest,WGTSTP21,Weekly,123,thousand barrels per day,\n2026-12-30,2026-12-24,Midwest,WGTSTP21,Weekly,1,thousand barrels,-\n"

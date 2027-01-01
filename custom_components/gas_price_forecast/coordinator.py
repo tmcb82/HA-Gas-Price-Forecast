@@ -113,6 +113,9 @@ class GasCoordinator(DataUpdateCoordinator):
         async def get_market():
             return await markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now),weekly_report=weekly_report) if cfg["forecast"] else {"series":{},"sources":{},"errors":{}}
         local_result, market_result=await asyncio.gather(get_aaa(),get_market(),return_exceptions=True)
+        for result in (local_result,market_result):
+            if isinstance(result,asyncio.CancelledError):
+                raise result
         if isinstance(local_result,Exception):
             aaa_error=f"AAA unavailable: {error_message(local_result)}"
         else:
@@ -178,7 +181,7 @@ class GasCoordinator(DataUpdateCoordinator):
         if cfg["forecast"] and not local_stale:
             current={f:self.history.get(f,{}) for f in fuels if f in self.cached["prices"]}
             forecasts=await self.hass.async_add_executor_job(self.forecast_cache.build,current,active,day,cfg,modes,performance)
-            self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,forecasts,self.observed,day,modes,cfg["threshold"],now,cfg["provider"])
+            self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,forecasts,self.observed,day,modes,cfg["threshold"],now,cfg["provider"],False)
         ai_by_fuel={f:{"status":"disabled"} for f in fuels}
         if cfg["forecast"] and cfg.get("ai_enabled"):
             checked_at=datetime.now(timezone.utc)

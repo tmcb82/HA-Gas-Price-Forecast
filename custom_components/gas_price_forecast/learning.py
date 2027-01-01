@@ -105,15 +105,18 @@ def reconcile_weights(weights, live):
 def direction(delta, threshold):
     return "rising" if delta>=threshold else "falling" if delta<=-threshold else "stable"
 
-def record_forecasts(ledger, forecasts, observed, day, mode, threshold, now, provider):
+def record_forecasts(ledger, forecasts, observed, day, mode, threshold, now, provider, score_existing=True):
     """One immutable forecast per fuel, origin and horizon; score exact dates."""
-    cutoff=shift(now,-450)
-    ledger={k:v for k,v in ledger.items() if v.get("fuel") in FUELS and v.get("origin","")>=cutoff}
-    for record in ledger.values():
-        target=record.get("target")
-        actual=observed.get(record["fuel"],{}).get(target)
-        if record.get("actual_change") is None and target and target<=now and actual is not None and "origin_price" in record:
-            record["actual_change"]=round(actual-record["origin_price"],4)
+    if score_existing:
+        cutoff=shift(now,-450)
+        ledger={k:v for k,v in ledger.items() if v.get("fuel") in FUELS and v.get("origin","")>=cutoff}
+        for record in ledger.values():
+            if record.get("actual_change") is not None:
+                continue
+            target=record.get("target")
+            actual=observed.get(record["fuel"],{}).get(target)
+            if target and target<=now and actual is not None and "origin_price" in record:
+                record["actual_change"]=round(actual-record["origin_price"],4)
     if day!=now:
         return ledger
     for fuel,predictions in forecasts.items():

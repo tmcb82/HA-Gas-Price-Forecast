@@ -64,6 +64,17 @@ class AIForecastTests(unittest.TestCase):
         for url in ("https://www.eia.gov/\narticle","https://www.eia.gov/ article","https://www.eia.gov/\\article"):
             self.assertEqual(parse_research(report(sources=[{"url":url,"published":DAY}]),DAY)["events"],[])
 
+    def test_structured_response_limits_and_alias_deduplication(self):
+        huge=report(title="x"*2049)
+        self.assertEqual(parse_research(huge,DAY)["status"],"no_evidence")
+        self.assertEqual(parse_research(report(fuel_types=["gasoline"]*10000),DAY)["events"],[])
+        self.assertEqual(parse_research(report(title="Outage\x00"),DAY)["events"],[])
+        self.assertEqual(parse_research(report(sources=[{"url":"https://@eia.gov/article","published":DAY}]),DAY)["events"],[])
+        original=report()
+        original["events"].append({**original["events"][0],"title":"Duplicate via alias",
+            "sources":[{"url":"https://eia.gov/test-report","published":DAY}]})
+        self.assertEqual(len(parse_research(original,DAY)["events"]),1)
+
     def test_source_screening_dates_domains_duplicates_and_search(self):
         valid=parse_research(json.dumps(report()),DAY)
         self.assertEqual(valid["status"],"complete")
@@ -141,6 +152,8 @@ class AIDiscoveryTests(unittest.TestCase):
             services=types.SimpleNamespace(has_service=lambda *a:True))
         with patch.dict(sys.modules,{"homeassistant.helpers":helper}):
             self.assertEqual(set(discover_agents(hass)),{"ai_task.openai","conversation.gemini"})
+            self.assertEqual(set(discover_agents(hass,"conversation.gemini")),{"conversation.gemini"})
+            self.assertEqual(discover_agents(hass,"conversation.missing"),{})
             # A read-only-looking subentry must not override parent tool permissions.
             configs["ai_task.openai"].options={"llm_hass_api":["assist"]}
             self.assertEqual(set(discover_agents(hass)),{"conversation.gemini"})
