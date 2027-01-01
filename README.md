@@ -261,4 +261,3 @@ Gas Price Forecast is released under the [MIT License](LICENSE). You are free to
 
 The software is provided as is, without warranty. The MIT License covers the integration's software and documentation; it does not grant rights to third-party data, websites, names or trademarks. Access to source data remains subject to the respective providers' terms.
 
-Copyright © 2026–2027 tmcb82.
