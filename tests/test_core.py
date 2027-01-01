@@ -18,7 +18,7 @@ from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekl
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,TREND_STATES,SOURCE_STATUS_STATES
 from gas_price_forecast.sources import parse_fred,parse_eia_stock_summary,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
-from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation,regular_storage
+from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation,regular_storage,ForecastCache,merge_market_observations
 
 class SourcesTest(unittest.TestCase):
     def test_aaa(self):
@@ -329,6 +329,76 @@ class MissingValuePresentationTests(unittest.TestCase):
         p["7"].update(trend="stable",confidence_reason="market_data_unavailable")
         self.assertEqual(refueling_recommendation(p,"2026-12-31")["increase_reason"],"no_increase_predicted")
         self.assertEqual(refueling_recommendation(p,"2027-01-08")["increase_reason"],"forecast_missing")
+
+
+class PerformanceRegressionTests(unittest.TestCase):
+    def test_malformed_aaa_publication_date_is_source_error(self):
+        for invalid in ("2/30/26","13/1/2026","0/1/26"):
+            with self.assertRaisesRegex(SourceError,"AAA publication date invalid"):
+                parse_aaa(f"<p>Price as of {invalid}</p>")
+
+    def test_cache_reuses_only_identical_inputs_and_does_not_alias(self):
+        day="2026-12-31"
+        h={"regular":{day:3.0}}
+        market={"oil":{day:80.0}}
+        cfg=dict(DEFAULTS)
+        perf={"regular":{"7":{"validated_count":0}}}
+        cache=ForecastCache()
+        original=build_forecasts(h,market,day,cfg,"market",perf)
+        with patch("gas_price_forecast.engine.build_forecasts",wraps=build_forecasts) as build:
+            first=cache.build(h,market,day,cfg,"market",perf)
+            self.assertEqual(first,original)
+            first["regular"]["7"]["price"]=99
+            second=cache.build(h,market,day,cfg,"market",perf)
+            self.assertEqual(second,original)
+            second["regular"]["7"]["price"]=88
+            self.assertEqual(cache.build(h,market,day,cfg,"market",perf),original)
+            self.assertEqual(build.call_count,1)
+            h["regular"][day]=3.20
+            self.assertEqual(cache.build(h,market,day,cfg,"market",perf),build_forecasts(h,market,day,cfg,"market",perf))
+            market["oil"][day]=81.0
+            cache.build(h,market,day,cfg,"market",perf)
+            cfg["threshold"]=.10
+            cache.build(h,market,day,cfg,"market",perf)
+            cfg["provider"]="fred"
+            cache.build(h,market,day,cfg,"market",perf)
+            cache.build(h,market,day,cfg,"local_only",perf)
+            perf["regular"]["7"]["validated_count"]=12
+            cache.build(h,market,day,cfg,"local_only",perf)
+            cache.build(h,market,"2027-01-01",cfg,"local_only",perf)
+            self.assertEqual(build.call_count,8)
+            self.assertEqual(cache.build(h,market,"2027-01-01",cfg,"local_only",perf),{})
+            self.assertEqual(build.call_count,8)
+
+    def test_provisional_skips_unused_training_features(self):
+        start=date(2026,1,1)
+        local={(start+timedelta(days=i)).isoformat():3.1+.1*sin(i/8) for i in range(120)}
+        with patch("gas_price_forecast.forecast.features",side_effect=AssertionError("not needed")),patch("gas_price_forecast.forecast.fit",side_effect=AssertionError("not needed")):
+            results=forecast(local,{},max(local),"eia",.05,force_provisional=True)
+        self.assertEqual(set(results),{"1","3","7","14"})
+        for pred in results.values():
+            self.assertEqual(pred["method"],"provisional")
+            self.assertIsNone(pred["confidence"])
+            self.assertGreater(pred["training_samples"],35)
+            self.assertEqual(pred["confidence_reason"],"market_data_unavailable")
+
+    def test_older_fallback_does_not_relabel_latest_cached_observation(self):
+        market={"oil":{"2026-12-30":80.0}}
+        sources={"oil":"EIA API"}
+        merge_market_observations(market,sources,{"series":{"oil":{"2026-12-29":79.0}},"sources":{"oil":"FRED API"}})
+        self.assertEqual(market["oil"],{"2026-12-29":79.0,"2026-12-30":80.0})
+        self.assertEqual(sources["oil"],"EIA API")
+        merge_market_observations(market,sources,{"series":{"oil":{"2026-12-31":81.0}},"sources":{"oil":"FRED API"}})
+        self.assertEqual(sources["oil"],"FRED API")
+        self.assertEqual(active_market(market,DEFAULTS,"2026-12-31",sources)[0]["oil"],{"date":"2026-12-31","value":81.0,"source":"FRED API"})
+
+    def test_model_coverage_threshold_unchanged(self):
+        from gas_price_forecast.learning import choose_weights
+        # 3 of 5 samples meet the existing 60% inclusion threshold.
+        rows=[({"persistence":0.0,"momentum":1.0,**({"ridge":1.0} if i<3 else {})},1.0) for i in range(5)]
+        self.assertIn("ridge",choose_weights(rows))
+        rows[2][0].pop("ridge")
+        self.assertNotIn("ridge",choose_weights(rows))
 
 
 class RegularOnlyTests(unittest.TestCase):

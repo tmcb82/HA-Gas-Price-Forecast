@@ -9,7 +9,7 @@ from homeassistant.helpers.storage import Store
 from .const import DOMAIN, DEFAULTS, ADVANCED_MARKET_KINDS, PADD
 from .sources import aaa, markets, error_message, probe_eia_api, advanced_markets, advanced_series
 from .forecast import shift
-from .engine import build_forecasts, active_market, refueling_recommendation, regular_storage
+from .engine import ForecastCache, active_market, refueling_recommendation, regular_storage, merge_market_observations
 from .learning import record_forecasts, evaluate_ledger
 
 _LOGGER=logging.getLogger(__name__)
@@ -23,6 +23,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.history={}
         self.observed={}
         self.forecast_ledger={}
+        self.forecast_cache=ForecastCache()
         self.advanced_checked=None
         self.advanced_errors={}
         self.market={}
@@ -96,9 +97,7 @@ class GasCoordinator(DataUpdateCoordinator):
             errors={"oil":error_message(market_result)}
         else:
             errors=market_result["errors"]
-            for kind,series in market_result["series"].items():
-                self.market.setdefault(kind,{}).update(series)
-            self.market_sources.update(market_result["sources"])
+            merge_market_observations(self.market,self.market_sources,market_result)
         # Supplemental weekly data has a bounded timeout and independent errors.
         # Once per local calendar day, and no second EIA API request after a denial.
         if cfg["forecast"] and cfg.get("advanced_market",True) and self.advanced_checked!=now:
@@ -106,9 +105,7 @@ class GasCoordinator(DataUpdateCoordinator):
             try:
                 extra=await asyncio.wait_for(advanced_markets(self.session,cfg,self.hass.async_add_executor_job,date.fromisoformat(now),self.market,errors),timeout=22)
                 self.advanced_errors=extra["errors"]
-                for kind,series in extra["series"].items():
-                    self.market.setdefault(kind,{}).update(series)
-                self.market_sources.update(extra["sources"])
+                merge_market_observations(self.market,self.market_sources,extra)
             except Exception as exc:
                 self.advanced_errors={"advanced_market":error_message(exc)}
         self.observed={"regular":{d:v for d,v in self.observed.get("regular",{}).items() if cutoff<=d<=now}}
@@ -134,7 +131,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,{},self.observed,day,mode,cfg["threshold"],now,cfg["provider"])
         performance=await self.hass.async_add_executor_job(evaluate_ledger,self.forecast_ledger,now,cfg["provider"],mode,cfg["threshold"])
         if cfg["forecast"] and not local_stale:
-            forecasts=await self.hass.async_add_executor_job(build_forecasts,self.history,active,day,cfg,mode,performance)
+            forecasts=await self.hass.async_add_executor_job(self.forecast_cache.build,self.history,active,day,cfg,mode,performance)
             self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,forecasts,self.observed,day,mode,cfg["threshold"],now,cfg["provider"])
         recommendation=refueling_recommendation(forecasts.get("regular",{}),now)
         indicator_specs=advanced_series(PADD[cfg["state"]])

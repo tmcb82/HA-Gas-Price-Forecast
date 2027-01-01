@@ -1,6 +1,6 @@
 """Local, regularized direct-horizon forecaster; no external ML service."""
 from datetime import date, timedelta
-from statistics import mean, median
+from statistics import mean
 from math import sin, cos, pi
 
 from .const import HORIZONS
@@ -77,8 +77,13 @@ def fit(rows, ridge=3.0):
         x=[1.0]+x
         for i in range(n):
             a[i][-1]+=x[i]*y
-            for j in range(n):
+            # The normal-equations matrix is symmetric. Accumulate each
+            # product once, then mirror it before solving.
+            for j in range(i,n):
                 a[i][j]+=x[i]*x[j]
+    for i in range(n):
+        for j in range(i):
+            a[i][j]=a[j][i]
     for i in range(1,n):
         a[i][i]+=ridge
     for i in range(n):
@@ -120,10 +125,13 @@ def quantile(values, q):
 
 def forecast(local, market, day, provider, threshold, force_provisional=False, live=None):
     current=local[day]
-    dates=sorted(d for d in local if shift(day,-400)<=d<=day)
-    # All profile and feature calculations are origin-limited. Never train on future observations.
-    profiles={d:cycle_profile(local,d,threshold) for d in dates}
-    xs={d:features(local,market,d,provider,profiles[d]) for d in dates}
+    cutoff=shift(day,-400)
+    dates=sorted(d for d in local if cutoff<=d<=day)
+    # A provisional model never fits regression coefficients. Only its current
+    # cycle profile is used; historical dates still supply validation counts.
+    profiles={d:cycle_profile(local,d,threshold) for d in ([day] if force_provisional else dates)}
+    xs={} if force_provisional else {d:features(local,market,d,provider,profiles[d]) for d in dates}
+    eligible_dates=[d for d in dates if difference(local,d,7,0) is not None]
     output={}
     def candidates(origin,h,coef=None):
         result={"persistence":0.0,"momentum":heuristic(local,market,origin,h,provider)}
@@ -134,8 +142,11 @@ def forecast(local, market, day, provider, threshold, force_provisional=False, l
             result["ridge"]=clip(predict(coef,xs[origin]),-1,1)
         return result
     for h in HORIZONS:
-        samples=[(d,xs[d],local[shift(d,h)]-local[d]) for d in dates
-                 if shift(d,h) in local and shift(d,h)<=day and difference(local,d,7,0) is not None]
+        samples=[]
+        for d in eligible_dates:
+            target=shift(d,h)
+            if target<=day and target in local:
+                samples.append((d,xs.get(d),local[target]-local[d]))
         n=len(samples)
         method="provisional"
         confidence_reason="insufficient_history"

@@ -15,7 +15,7 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/3.0.0 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.0.1 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -88,7 +88,10 @@ def parse_aaa(html):
     if not match:
         raise SourceError("AAA publication date missing")
     raw = match.group(1)
-    day = datetime.strptime(raw, "%m/%d/%Y" if len(raw.split("/")[-1]) == 4 else "%m/%d/%y").date().isoformat()
+    try:
+        day = datetime.strptime(raw, "%m/%d/%Y" if len(raw.split("/")[-1]) == 4 else "%m/%d/%y").date().isoformat()
+    except ValueError:
+        raise SourceError("AAA publication date invalid") from None
     output = {}
     for area, table in parser.tables:
         column = None

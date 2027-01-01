@@ -1,5 +1,6 @@
 """Source availability and forecast orchestration, independent of Home Assistant."""
 from datetime import date
+from copy import deepcopy
 from .forecast import forecast, shift
 from .const import HORIZONS,ADVANCED_MARKET_KINDS
 
@@ -11,6 +12,26 @@ def build_forecasts(history, market, day, config, mode="market", performance=Non
     for prediction in predictions.values():
         prediction["data_mode"]=mode
     return {"regular":predictions}
+
+
+
+class ForecastCache:
+    """A single in-memory result, invalidated by any relevant input change."""
+
+    def __init__(self):
+        self._inputs=None
+        self._result=None
+
+    def build(self,history,market,day,config,mode="market",performance=None):
+        inputs=(history.get("regular",{}),market,day,config["provider"],config["threshold"],mode,(performance or {}).get("regular",{}))
+        if self._inputs is not None and inputs==self._inputs:
+            return deepcopy(self._result)
+        result=build_forecasts(history,market,day,config,mode,performance)
+        # The coordinator's history and market dictionaries can be updated in
+        # place. Snapshot the inputs and results rather than retaining aliases.
+        self._inputs=deepcopy(inputs)
+        self._result=deepcopy(result)
+        return result
 
 
 def regular_storage(saved):
@@ -25,6 +46,18 @@ def regular_storage(saved):
         result["cached"]={**cached,"prices":{"regular":prices}} if "current" in prices else None
     result["forecast_ledger"]={k:v for k,v in saved.get("forecast_ledger",{}).items() if v.get("fuel")=="regular"}
     return result
+
+
+
+def merge_market_observations(market,source_names,report):
+    """Merge observations without relabeling a newer cached value as an older fallback."""
+    for kind,series in report["series"].items():
+        if not series:
+            continue
+        existing=market.setdefault(kind,{})
+        if kind in report["sources"] and (not existing or max(series)>=max(existing)):
+            source_names[kind]=report["sources"][kind]
+        existing.update(series)
 
 
 def active_market(market, cfg, now, source_names):

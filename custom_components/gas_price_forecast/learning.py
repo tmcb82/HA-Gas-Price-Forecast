@@ -1,6 +1,7 @@
 """Local cycle detection, chronological model selection, and live forecast evaluation."""
 from datetime import date, timedelta
 from statistics import mean, median
+from collections import Counter
 
 def shift(day, days):
     return (date.fromisoformat(day)+timedelta(days=days)).isoformat()
@@ -72,7 +73,8 @@ def choose_weights(scored):
     """Select a blend only if it improves on persistence on development folds."""
     if not scored:
         return {"persistence":1.0}
-    names={m for c,y in scored for m in c if sum(m in row for row,_ in scored)>=.6*len(scored)}
+    counts=Counter(model for candidates,_ in scored for model in candidates)
+    names={model for model,count in counts.items() if count>=.6*len(scored)}
     if not names:
         return {"persistence":1.0}
     errors={m:mean(abs(c.get(m,c["persistence"])-y) for c,y in scored) for m in sorted(names)}
@@ -125,11 +127,12 @@ def record_forecasts(ledger, forecasts, observed, day, mode, threshold, now, pro
 def evaluate_ledger(ledger, day, provider, mode, threshold):
     """Regular model performance and residuals grouped by horizon; no future actuals."""
     groups={}
+    cutoff=shift(day,-180)
     for r in ledger.values():
         actual=r.get("actual_change")
         if (r.get("fuel")!="regular" or actual is None or r.get("target","")>day or r.get("provider")!=provider
                 or r.get("data_mode")!=mode or r.get("threshold")!=threshold
-                or r.get("origin","")<shift(day,-180)):
+                or r.get("origin","")<cutoff):
             continue
         groups.setdefault(r["horizon"],[]).append(r)
     result={}
