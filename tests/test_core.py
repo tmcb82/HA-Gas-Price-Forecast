@@ -543,7 +543,7 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
             return types.SimpleNamespace(unique_id=f"entry_{key}",domain=domain,entity_id=f"{domain}.{key}",platform=platform)
         old=[row("regular_price"),row("regular_change_7"),row("regular_alert_rising","binary_sensor"),
              row("premium_price"),row("midgrade_alert_falling","binary_sensor"),row("diesel_price"),
-             row("action"),row("eia_test","button"),row("database_size"),row("ai_assisted_predictions"),
+             row("action"),row("eia_test","button"),row("ai_request","button"),row("database_size"),row("ai_assisted_predictions"),
              row("last_successful_ai_assisted_update"),row("ai_source"),row("unrelated",platform="other")]
         helpers.entity_registry=types.SimpleNamespace(async_get=lambda hass:registry,async_entries_for_config_entry=lambda r,k:old)
         coordinator=types.ModuleType("gas_price_forecast.coordinator")

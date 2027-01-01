@@ -13,7 +13,7 @@ from .forecast import shift
 from .engine import ForecastCache, active_market, refueling_recommendation, merge_market_observations, fuel_modes
 from .learning import record_forecasts, evaluate_ledger
 from .database import HistoryDatabase, DATABASE_DIRECTORY, DATABASE_FILENAME, WORKING_DAYS, successful_ai_timestamp
-from .ai import daily_assistance, next_run
+from .ai import daily_assistance, manual_research, next_run
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -38,6 +38,8 @@ class GasCoordinator(DataUpdateCoordinator):
         self.eia_test=None
         self.last_successful_ai_update=None
         self.eia_test_lock=asyncio.Lock()
+        self._ai_lock=asyncio.Lock()
+        self._manual_ai_task=None
         self._ai_unsub=None
         self._ai_stopping=False
         super().__init__(hass,_LOGGER,name=f"{DOMAIN} {entry.title}",update_interval=timedelta(hours=self.config["refresh_hours"]))
@@ -62,7 +64,49 @@ class GasCoordinator(DataUpdateCoordinator):
         if self._ai_unsub:
             self._ai_unsub()
             self._ai_unsub=None
+        task=self._manual_ai_task
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
         await super().async_shutdown()
+
+    @property
+    def ai_request_available(self):
+        return bool(self.config.get("forecast") and self.config.get("ai_enabled") and not self._ai_stopping)
+
+    async def async_request_ai(self):
+        """Run one explicit request and refresh all fuel forecasts and diagnostics."""
+        from homeassistant.exceptions import HomeAssistantError
+        if not self.ai_request_available:
+            raise HomeAssistantError("AI-Assisted Predictions are disabled or the integration is stopping")
+        if self._manual_ai_task is not None or self._ai_lock.locked():
+            raise HomeAssistantError("An AI update is already in progress")
+        self._manual_ai_task=self.hass.async_create_task(self._async_manual_ai_update())
+        try:
+            await self._manual_ai_task
+        finally:
+            self._manual_ai_task=None
+
+    async def _async_manual_ai_update(self):
+        from homeassistant.exceptions import HomeAssistantError
+        async with self._ai_lock:
+            if not self.ai_request_available:
+                raise HomeAssistantError("AI-Assisted Predictions are disabled or the integration is stopping")
+            try:
+                result=await manual_research(self.hass,self.database,self.entry.entry_id,
+                    self.config,datetime.now(timezone.utc))
+            except Exception:
+                raise HomeAssistantError("AI update could not be saved or requested; check the integration diagnostics") from None
+            stamp=successful_ai_timestamp(result)
+            if stamp and (not self.last_successful_ai_update or stamp>self.last_successful_ai_update):
+                self.last_successful_ai_update=stamp
+        if not self._ai_stopping:
+            # Use the coordinator's serialized refresh, outside the AI lock.
+            # Its normal daily check reuses the just-saved report for every fuel.
+            await self.async_refresh()
+        if result.get("status") not in ("complete","no_evidence"):
+            raise HomeAssistantError(result.get("error_detail") or result.get("error") or
+                "AI update unsuccessful; check that the selected AI agent is available and web search is enabled")
 
     async def async_test_eia(self):
         if self._ai_stopping or self.eia_test_lock.locked():
@@ -184,18 +228,20 @@ class GasCoordinator(DataUpdateCoordinator):
             self.forecast_ledger=await self.hass.async_add_executor_job(record_forecasts,self.forecast_ledger,forecasts,self.observed,day,modes,cfg["threshold"],now,cfg["provider"],False)
         ai_by_fuel={f:{"status":"disabled"} for f in fuels}
         if cfg["forecast"] and cfg.get("ai_enabled"):
-            checked_at=datetime.now(timezone.utc)
-            for fuel in fuels:
-                adjusted,info=await daily_assistance(self.hass,self.database,self.entry.entry_id,cfg,
-                    forecasts.get(fuel,{}),self.observed.get(fuel,{}),day,modes[fuel],checked_at,fuel)
-                ai_by_fuel[fuel]=info
-                # Research results are persisted by daily_assistance before use.
-                # Keep the most recent success independent of later failures.
-                stamp=successful_ai_timestamp(info.get("analysis"))
-                if stamp and (not self.last_successful_ai_update or stamp>self.last_successful_ai_update):
-                    self.last_successful_ai_update=stamp
-                if fuel in forecasts:
-                    forecasts[fuel]=adjusted
+            async with self._ai_lock:
+                if not self._ai_stopping:
+                    checked_at=datetime.now(timezone.utc)
+                    for fuel in fuels:
+                        adjusted,info=await daily_assistance(self.hass,self.database,self.entry.entry_id,cfg,
+                            forecasts.get(fuel,{}),self.observed.get(fuel,{}),day,modes[fuel],checked_at,fuel)
+                        ai_by_fuel[fuel]=info
+                        # Research results are persisted by daily_assistance before use.
+                        # Keep the most recent success independent of later failures.
+                        stamp=successful_ai_timestamp(info.get("analysis"))
+                        if stamp and (not self.last_successful_ai_update or stamp>self.last_successful_ai_update):
+                            self.last_successful_ai_update=stamp
+                        if fuel in forecasts:
+                            forecasts[fuel]=adjusted
         recommendations={f:refueling_recommendation(forecasts.get(f,{}),now) for f in fuels}
         ai_news=ai_by_fuel.get("regular",next(iter(ai_by_fuel.values())))
         recommendation=recommendations.get("regular",{})

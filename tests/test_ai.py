@@ -2,6 +2,7 @@
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 import json
+import importlib.util
 import pathlib
 import sqlite3
 import sys
@@ -17,7 +18,7 @@ if "gas_price_forecast" not in sys.modules:
     sys.modules[package.__name__]=package
 
 from gas_price_forecast.ai import (EASTERN, scheduled_at, next_run, parse_research,
-    signals, learn_weights, overlay, daily_assistance, discover_agents, research, AIReportFormatError)
+    signals, learn_weights, overlay, daily_assistance, discover_agents, research, AIReportFormatError, manual_research)
 from gas_price_forecast.database import HistoryDatabase, _SCHEMA, _AI_SCHEMA
 from gas_price_forecast.const import DEFAULTS
 
@@ -231,7 +232,7 @@ class AIDatabaseTests(unittest.TestCase):
         self.assertEqual(db.ai_feedback("entry","2027-01-02",{},AGENT,"eia","market",.05),[])
         self.assertEqual(db.ai_feedback("entry","2027-01-02",{"2027-01-02":3.05},AGENT,"eia","market",.05)[0]["actual_change"],-.05)
         with sqlite3.connect(path) as con:
-            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],3)
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],4)
             self.assertEqual(con.execute("SELECT fuel,actual_change FROM ai_trials ORDER BY fuel").fetchall(),[("diesel",.2),("regular",-.05)])
 
     def test_last_successful_ai_update_survives_failure_and_restart(self):
@@ -255,6 +256,26 @@ class AIDatabaseTests(unittest.TestCase):
         self.assertTrue(reopened.claim_ai("columbus",tomorrow.isoformat(),"conversation.gemini"))
         reopened.complete_ai("columbus",tomorrow.isoformat(),"conversation.gemini",{"status":"complete","checked_at":"2027-01-02T18:00:00+00:00"})
         self.assertEqual(reopened.load_or_migrate("columbus","eia",None,tomorrow)["last_successful_ai_update"],"2027-01-02T18:00:00+00:00")
+
+    def test_v3_upgrade_preserves_ai_records_and_manual_history(self):
+        self.assertTrue(self.db.claim_ai("columbus",DAY,AGENT))
+        saved={"status":"complete","checked_at":"2027-01-01T17:30:00+00:00"}
+        self.db.complete_ai("columbus",DAY,AGENT,saved)
+        with sqlite3.connect(self.path) as con:
+            con.execute("DROP TABLE ai_manual")
+            con.execute("PRAGMA user_version=3")
+        reopened=HistoryDatabase(self.path)
+        self.assertEqual(reopened.load_or_migrate("columbus","eia",None,date.fromisoformat(DAY))["last_successful_ai_update"],saved["checked_at"])
+        self.assertEqual(reopened.latest_ai("columbus",DAY)["status"],"complete")
+        self.assertFalse(reopened.claim_ai("columbus",DAY,AGENT))
+        manual_id=reopened.claim_manual_ai("columbus",DAY,AGENT)
+        reopened.complete_manual_ai("columbus",manual_id,AGENT,{"status":"failed","trigger":"manual"})
+        self.assertEqual(reopened.latest_ai("columbus",DAY)["status"],"failed")
+        self.assertEqual(reopened.load_or_migrate("columbus","eia",None,date.fromisoformat(DAY))["last_successful_ai_update"],saved["checked_at"])
+        self.assertIsNotNone(reopened.claim_manual_ai("columbus",DAY,AGENT))
+        self.assertEqual(reopened.latest_ai("columbus",DAY)["status"],"started")
+        with sqlite3.connect(self.path) as con:
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],4)
 
     def test_claim_and_trial_immutable_after_restart(self):
         self.assertTrue(self.db.claim_ai("columbus",DAY,AGENT))
@@ -364,6 +385,65 @@ class DailyAnalysisTests(unittest.IsolatedAsyncioTestCase):
             await self.call(after)
             self.hass.services.async_call.assert_awaited_once()
 
+    async def test_early_manual_request_satisfies_daily_claim_for_all_fuels(self):
+        before=datetime(2027,1,1,16,tzinfo=timezone.utc)
+        cfg={**CFG,"fuels":["regular","diesel"]}
+        with patch("gas_price_forecast.ai.discover_agents",return_value={AGENT:{"available":True,"provider":"OpenAI"}}),patch("gas_price_forecast.ai.research",new=AsyncMock(return_value=parse_research(report(fuel_types=["gasoline","diesel"]),DAY))) as ask:
+            analysis=await manual_research(self.hass,self.db,"columbus",cfg,before)
+            self.assertEqual(analysis["trigger"],"manual")
+            self.assertEqual(analysis["status"],"complete")
+            for now in (before,before+timedelta(hours=2)):
+                for fuel in cfg["fuels"]:
+                    _,info=await daily_assistance(self.hass,self.db,"columbus",cfg,BASE,{DAY:3.0},DAY,"market",now,fuel)
+                    self.assertEqual(info["analysis"]["trigger"],"manual")
+                    self.assertEqual(info["next_analysis"],"2027-01-02T17:30:00+00:00")
+            ask.assert_awaited_once()
+            await self.call(before+timedelta(days=1,hours=2))
+            self.assertEqual(ask.await_count,2)
+
+    async def test_manual_retry_archives_failure_and_success_then_preserves_last_success(self):
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        eligible={AGENT:{"available":True,"provider":"OpenAI"}}
+        self.hass.services=types.SimpleNamespace(async_call=AsyncMock(return_value={"data":"bad response"}))
+        with patch("gas_price_forecast.ai.discover_agents",return_value=eligible):
+            _,info=await self.call(after)
+            self.assertEqual(info["status"],"analysis_failed")
+            self.hass.services.async_call.return_value={"data":report()}
+            analysis=await manual_research(self.hass,self.db,"columbus",CFG,after)
+            self.assertEqual(analysis["status"],"complete")
+            _,info=await self.call(after,db=HistoryDatabase(self.path))
+            self.assertEqual(info["status"],"comparison_only")
+            self.assertEqual(info["analysis"]["trigger"],"manual")
+            stamp=analysis["checked_at"]
+            self.hass.services.async_call.return_value={"data":"invalid"}
+            failed=await manual_research(self.hass,self.db,"columbus",CFG,after)
+            self.assertEqual(failed["status"],"failed")
+            _,info=await self.call(after,db=HistoryDatabase(self.path))
+            self.assertEqual(info["status"],"analysis_failed")
+            self.assertEqual(self.hass.services.async_call.await_count,3)
+            self.assertEqual(self.db.load_or_migrate("columbus","eia",None,date.fromisoformat(DAY))["last_successful_ai_update"],stamp)
+        with sqlite3.connect(self.path) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_daily").fetchone()[0],1)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_manual").fetchone()[0],2)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_trials").fetchone()[0],1)
+            self.assertEqual(json.loads(con.execute("SELECT record FROM ai_daily").fetchone()[0])["status"],"failed")
+        self.db.load_or_migrate("cleveland","eia",None,date.fromisoformat(DAY))
+        self.db.remove("columbus",True)
+        with sqlite3.connect(self.path) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_manual").fetchone()[0],0)
+
+    async def test_manual_disabled_unavailable_and_changed_permissions(self):
+        after=datetime(2027,1,1,18,tzinfo=timezone.utc)
+        eligible={AGENT:{"available":True,"provider":"OpenAI"}}
+        with patch("gas_price_forecast.ai.discover_agents",return_value={}),patch("gas_price_forecast.ai.research",new=AsyncMock()) as ask:
+            self.assertEqual((await manual_research(self.hass,self.db,"columbus",{**CFG,"ai_enabled":False},after))["status"],"disabled")
+            self.assertEqual((await manual_research(self.hass,self.db,"columbus",CFG,after))["status"],"agent_unavailable")
+            ask.assert_not_awaited()
+            self.assertIsNone(self.db.latest_ai("columbus",DAY))
+        with patch("gas_price_forecast.ai.discover_agents",side_effect=[eligible,{}]),patch("gas_price_forecast.ai.research",new=AsyncMock()) as ask:
+            self.assertEqual((await manual_research(self.hass,self.db,"columbus",CFG,after))["status"],"agent_unavailable")
+            ask.assert_not_awaited()
+
     async def test_changed_agent_permissions_prevent_dispatch(self):
         after=datetime(2027,1,1,18,tzinfo=timezone.utc)
         eligible={AGENT:{"available":True,"provider":"OpenAI"}}
@@ -426,6 +506,99 @@ class DailyAnalysisTests(unittest.IsolatedAsyncioTestCase):
             hass.services.async_call.return_value=invalid
             with self.assertRaises(AIReportFormatError):
                 await research(hass,"conversation.gemini",CFG,DAY)
+
+class AIButtonTests(unittest.IsolatedAsyncioTestCase):
+    async def test_diagnostic_button_setup_and_press(self):
+        class GasEntity:
+            def __init__(self,coordinator,key,name,icon):
+                self.coordinator=coordinator
+                self.key=key
+                self.name=name
+        class ButtonEntity:
+            pass
+        button_module=types.ModuleType("homeassistant.components.button")
+        button_module.ButtonEntity=ButtonEntity
+        entity_module=types.ModuleType("homeassistant.helpers.entity")
+        entity_module.EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic")
+        base=types.ModuleType("gas_price_forecast.entity")
+        base.GasEntity=GasEntity
+        with patch.dict(sys.modules,{"homeassistant.components.button":button_module,
+                                   "homeassistant.helpers.entity":entity_module,
+                                   "gas_price_forecast.entity":base}):
+            spec=importlib.util.spec_from_file_location("gas_price_forecast.button_test",root/"custom_components/gas_price_forecast/button.py")
+            module=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            c=types.SimpleNamespace(config={"forecast":True},ai_request_available=True,async_request_ai=AsyncMock())
+            hass=types.SimpleNamespace(data={"gas_price_forecast":{"entry":c}})
+            add=Mock()
+            await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),add)
+            eia,ai=add.call_args.args[0]
+            self.assertEqual(eia.key,"eia_test")
+            self.assertEqual(ai.key,"ai_request")
+            self.assertEqual(ai.name,"Request AI-Assisted Update")
+            self.assertEqual(ai._attr_entity_category,"diagnostic")
+            self.assertTrue(ai.available)
+            await ai.async_press()
+            c.async_request_ai.assert_awaited_once()
+            c.ai_request_available=False
+            self.assertFalse(ai.available)
+
+    async def test_coordinator_blocks_concurrent_and_disabled_requests_and_refreshes(self):
+        base=types.ModuleType("homeassistant.helpers.update_coordinator")
+        base.DataUpdateCoordinator=object
+        base.UpdateFailed=RuntimeError
+        http=types.ModuleType("homeassistant.helpers.aiohttp_client")
+        http.async_get_clientsession=Mock()
+        storage=types.ModuleType("homeassistant.helpers.storage")
+        storage.Store=Mock()
+        errors=types.ModuleType("homeassistant.exceptions")
+        errors.HomeAssistantError=RuntimeError
+        with patch.dict(sys.modules,{"homeassistant.helpers.update_coordinator":base,
+                                   "homeassistant.helpers.aiohttp_client":http,
+                                   "homeassistant.helpers.storage":storage,"homeassistant.exceptions":errors}):
+            spec=importlib.util.spec_from_file_location("gas_price_forecast.ai_coordinator_test",root/"custom_components/gas_price_forecast/coordinator.py")
+            module=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            c=module.GasCoordinator.__new__(module.GasCoordinator)
+            c.config={**CFG}
+            c._ai_lock=asyncio.Lock()
+            c._manual_ai_task=None
+            c._ai_stopping=False
+            c.entry=types.SimpleNamespace(entry_id="columbus")
+            c.database=Mock()
+            c.hass=types.SimpleNamespace(async_create_task=asyncio.create_task)
+            c.async_refresh=AsyncMock()
+            c.last_successful_ai_update=None
+            started=asyncio.Event()
+            finish=asyncio.Event()
+            async def fake_research(*args):
+                started.set()
+                await finish.wait()
+                return {"status":"complete","checked_at":"2027-01-01T18:00:00+00:00"}
+            with patch.object(module,"manual_research",new=AsyncMock(side_effect=fake_research)) as ask:
+                c.config["ai_enabled"]=False
+                with self.assertRaisesRegex(RuntimeError,"disabled"):
+                    await c.async_request_ai()
+                c.config["ai_enabled"]=True
+                async with c._ai_lock:
+                    with self.assertRaisesRegex(RuntimeError,"already in progress"):
+                        await c.async_request_ai()
+                request=asyncio.create_task(c.async_request_ai())
+                await started.wait()
+                with self.assertRaisesRegex(RuntimeError,"already in progress"):
+                    await c.async_request_ai()
+                finish.set()
+                await request
+                self.assertIsNone(c._manual_ai_task)
+                self.assertEqual(c.last_successful_ai_update,"2027-01-01T18:00:00+00:00")
+                ask.assert_awaited_once()
+                c.async_refresh.assert_awaited_once()
+            with patch.object(module,"manual_research",new=AsyncMock(return_value={"status":"failed","error":"Invalid AI report"})):
+                with self.assertRaisesRegex(RuntimeError,"Invalid AI report"):
+                    await c.async_request_ai()
+                self.assertEqual(c.last_successful_ai_update,"2027-01-01T18:00:00+00:00")
+                self.assertEqual(c.async_refresh.await_count,2)
+
 
 if __name__=="__main__":
     unittest.main()

@@ -144,6 +144,30 @@ COMMIT;
 """
 
 
+# Keep the original one-per-day claim and archive explicitly requested extra
+# attempts separately. Existing observations and learning rows are untouched.
+_MANUAL_AI_MIGRATION = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS ai_manual (
+    id INTEGER PRIMARY KEY,
+    entry_id TEXT NOT NULL REFERENCES locations(entry_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_manual_latest ON ai_manual(entry_id,day,id);
+PRAGMA user_version=4;
+COMMIT;
+"""
+
+_AI_ATTEMPTS = """
+SELECT day,agent,record,0 AS sequence FROM ai_daily WHERE entry_id=? AND day<=?
+UNION ALL
+SELECT day,agent,record,id AS sequence FROM ai_manual WHERE entry_id=? AND day<=?
+ORDER BY day DESC,sequence DESC
+"""
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -190,7 +214,7 @@ class HistoryDatabase:
         with closing(sqlite3.connect(self.path, timeout=30)) as con:
             con.execute("PRAGMA foreign_keys=ON")
             version=con.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3):
+            if version not in (0, 1, 2, 3, 4):
                 raise sqlite3.DatabaseError("Unsupported Gas Price Forecast database version")
             if version == 0:
                 con.executescript(_SCHEMA)
@@ -200,6 +224,8 @@ class HistoryDatabase:
                 con.commit()
             if version<3:
                 con.executescript(_FUEL_MIGRATION)
+            if version<4:
+                con.executescript(_MANUAL_AI_MIGRATION)
             with con:
                 yield con
 
@@ -303,8 +329,7 @@ class HistoryDatabase:
             (entry_id,cutoff,day))}
         # Search past failed/interrupted attempts for the last valid completion.
         last_success=None
-        for (record,) in con.execute(
-            "SELECT record FROM ai_daily WHERE entry_id=? AND day<=? ORDER BY day DESC",(entry_id,day)):
+        for _,_,record,_ in con.execute(_AI_ATTEMPTS,(entry_id,day,entry_id,day)):
             try:
                 last_success=successful_ai_timestamp(json.loads(record))
             except (TypeError,ValueError):
@@ -366,17 +391,17 @@ class HistoryDatabase:
             if self._closed:
                 return None
             with self._connection() as con:
-                row=con.execute("SELECT day,agent,record FROM ai_daily WHERE entry_id=? AND day<=? ORDER BY day DESC LIMIT 1",(entry_id,day)).fetchone()
+                row=con.execute(_AI_ATTEMPTS+" LIMIT 1",(entry_id,day,entry_id,day)).fetchone()
                 return {**json.loads(row[2]),"day":row[0],"agent":row[1]} if row else None
 
-    def claim_ai(self, entry_id, day, agent):
+    def claim_ai(self, entry_id, day, agent, trigger="scheduled"):
         """Persist the one-attempt-per-day claim before making a paid request."""
         with _LOCK:
             if self._closed:
                 return False
             with self._connection() as con:
                 return con.execute("INSERT OR IGNORE INTO ai_daily VALUES(?,?,?,?)",
-                    (entry_id,day,agent,_json({"status":"started"}))).rowcount==1
+                    (entry_id,day,agent,_json({"status":"started","trigger":trigger}))).rowcount==1
 
     def complete_ai(self, entry_id, day, agent, result):
         with _LOCK:
@@ -385,6 +410,23 @@ class HistoryDatabase:
             with self._connection() as con:
                 con.execute("UPDATE ai_daily SET record=? WHERE entry_id=? AND day=? AND agent=?",
                     (_json(result),entry_id,day,agent))
+
+    def claim_manual_ai(self, entry_id, day, agent):
+        """Archive an explicit extra request without replacing the daily claim."""
+        with _LOCK:
+            if self._closed:
+                return None
+            with self._connection() as con:
+                return con.execute("INSERT INTO ai_manual(entry_id,day,agent,record) VALUES(?,?,?,?)",
+                    (entry_id,day,agent,_json({"status":"started","trigger":"manual"}))).lastrowid
+
+    def complete_manual_ai(self, entry_id, attempt_id, agent, result):
+        with _LOCK:
+            if self._closed:
+                return
+            with self._connection() as con:
+                con.execute("UPDATE ai_manual SET record=? WHERE entry_id=? AND id=? AND agent=?",
+                    (_json(result),entry_id,attempt_id,agent))
 
     def ai_feedback(self, entry_id, day, observed, agent, provider, mode, threshold, fuel="regular"):
         """Score exact target-day prices, retaining all paired trials indefinitely."""

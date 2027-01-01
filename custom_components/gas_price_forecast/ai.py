@@ -302,6 +302,49 @@ def overlay(baseline,analysis,learned,origin,threshold,fuel="regular"):
     return output,trials
 
 
+async def _research_result(hass,agent,config,day,trigger):
+    """Check the agent immediately before dispatch and sanitize all failures."""
+    try:
+        current=discover_agents(hass,agent).get(agent)
+        if not current or not current["available"]:
+            result={"status":"agent_unavailable"}
+        else:
+            result=await research(hass,agent,config,day)
+    except AIReportFormatError as exc:
+        result={"status":"failed","error":"Invalid AI report","error_detail":str(exc)}
+    except json.JSONDecodeError:
+        result={"status":"failed","error":"Invalid AI provider response",
+                "error_detail":"The AI service could not decode its response"}
+    except Exception as exc:
+        result={"status":"failed","error":type(exc).__name__}
+    return {**result,"trigger":trigger,"checked_at":datetime.now(timezone.utc).isoformat()}
+
+
+async def manual_research(hass,database,entry_id,config,now):
+    """Perform a fresh, explicitly requested analysis; preserve previous attempts."""
+    if not config.get("forecast") or not config.get("ai_enabled"):
+        return {"status":"disabled"}
+    agent=config.get("ai_agent","none")
+    current=discover_agents(hass,agent).get(agent)
+    if not current or not current["available"]:
+        return {"status":"agent_unavailable"}
+    day=now.astimezone(EASTERN).date().isoformat()
+    async def db(method,*args):
+        return await hass.async_add_executor_job(method,*args)
+    first=await db(database.claim_ai,entry_id,day,agent,"manual")
+    attempt=None
+    if not first:
+        attempt=await db(database.claim_manual_ai,entry_id,day,agent)
+        if attempt is None:
+            return {"status":"storage_unavailable"}
+    result=await _research_result(hass,agent,config,day,"manual")
+    if first:
+        await db(database.complete_ai,entry_id,day,agent,result)
+    else:
+        await db(database.complete_manual_ai,entry_id,attempt,agent,result)
+    return {**result,"day":day,"agent":agent}
+
+
 async def daily_assistance(hass,database,entry_id,config,baseline,observed,origin,mode,now,fuel="regular"):
     """Run exactly one claimed daily research attempt, and overlay eligible results."""
     if not config.get("forecast") or not config.get("ai_enabled"):
@@ -322,26 +365,14 @@ async def daily_assistance(hass,database,entry_id,config,baseline,observed,origi
         analysis=await db(database.latest_ai,entry_id,day)
         if due and (not analysis or analysis["day"]!=day):
             if await db(database.claim_ai,entry_id,day,agent):
-                try:
-                    current=discover_agents(hass,agent).get(agent)
-                    if not current or not current["available"]:
-                        result={"status":"agent_unavailable"}
-                    else:
-                        result=await research(hass,agent,config,day)
-                except AIReportFormatError as exc:
-                    result={"status":"failed","error":"Invalid AI report","error_detail":str(exc)}
-                except json.JSONDecodeError:
-                    # The provider/service itself may fail while decoding its
-                    # response, before the integration receives any report.
-                    result={"status":"failed","error":"Invalid AI provider response",
-                            "error_detail":"The AI service could not decode its response"}
-                except Exception as exc:
-                    result={"status":"failed","error":type(exc).__name__}
-                result["checked_at"]=datetime.now(timezone.utc).isoformat()
+                result=await _research_result(hass,agent,config,day,"scheduled")
                 await db(database.complete_ai,entry_id,day,agent,result)
                 analysis={**result,"day":day,"agent":agent}
             else:
                 analysis=await db(database.latest_ai,entry_id,day)
+        if analysis and analysis["day"]==day and not due:
+            # An early manual request already satisfied today's daily claim.
+            info["next_analysis"]=next_run(scheduled_at(now,setting),setting).isoformat()
         if not analysis or (due and analysis["day"]!=day) or analysis["agent"]!=agent:
             return baseline,{**info,"status":"waiting_for_analysis"}
         age=(date.fromisoformat(day)-date.fromisoformat(analysis["day"])).days

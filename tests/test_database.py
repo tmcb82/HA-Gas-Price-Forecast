@@ -290,6 +290,8 @@ class HomeAssistantStorageHooksTests(unittest.IsolatedAsyncioTestCase):
             c.hass=types.SimpleNamespace(async_add_executor_job=asyncio.to_thread)
             c.entry=types.SimpleNamespace(entry_id="columbus")
             c.config={**DEFAULTS,"state":"OH","metro":"Columbus","fuels":["regular","midgrade","premium","diesel"],"advanced_market":False}
+            c._ai_lock=asyncio.Lock()
+            c._ai_stopping=False
             c.database=HistoryDatabase(self.path)
             c.store=types.SimpleNamespace(async_load=AsyncMock(return_value=None),async_remove=AsyncMock())
             c.session=None
