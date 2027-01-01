@@ -5,6 +5,34 @@ from .const import DOMAIN,HORIZONS,PADD,TREND_STATES,SOURCE_STATUS_STATES,FUELS,
 from .entity import GasEntity
 from .engine import expected_change,confidence_presentation,next_change_presentation,missing_value_presentation,COLLECTING_DATA
 
+COLLECTING_ICON = "mdi:progress-clock"
+UNKNOWN_ICON = "mdi:help-circle-outline"
+DIRECTION_ICONS = {
+    "rising": "mdi:trending-up", "Increase": "mdi:trending-up",
+    "falling": "mdi:trending-down", "Decrease": "mdi:trending-down",
+    "stable": "mdi:trending-neutral", "No Change": "mdi:trending-neutral",
+    "collecting_data": COLLECTING_ICON, COLLECTING_DATA: COLLECTING_ICON,
+}
+FORECAST_ICONS = {
+    "trend": "mdi:trending-neutral", "change": "mdi:swap-vertical",
+    "change_date": "mdi:calendar-clock", "confidence": "mdi:gauge",
+    "forecast": "mdi:chart-timeline-variant", "price": "mdi:calendar-range-outline",
+}
+ACTION_ICONS = {
+    "Fill Up Now": "mdi:gas-station-outline", "Wait": "mdi:clock-outline",
+    "Monitor Prices": "mdi:eye-outline", "No Change Expected": "mdi:check-circle-outline",
+    COLLECTING_DATA: COLLECTING_ICON,
+}
+MARKET_ICONS = {
+    "oil": "mdi:oil", "wholesale": "mdi:cash-multiple", "diesel_wholesale": "mdi:cash-multiple",
+    "supply": "mdi:storage-tank-outline", "diesel_supply": "mdi:storage-tank-outline",
+}
+SOURCE_ICONS = {
+    "initializing": "mdi:cloud-sync-outline", "connected": "mdi:cloud-check-outline",
+    "partial": "mdi:cloud-alert-outline", "market_data_unavailable": "mdi:cloud-off-outline",
+}
+
+
 def grade_name(fuel,name):
     return name if fuel=="regular" else f"{FUELS[fuel]} {name}"
 
@@ -44,7 +72,7 @@ class PriceSensor(GasEntity,SensorEntity):
     _attr_suggested_display_precision=3
     def __init__(self,c,fuel="regular"):
         self.fuel=fuel
-        super().__init__(c,f"{fuel}_price",grade_name(fuel,"Fuel price" if fuel=="diesel" else "Gas price"),"mdi:gas-station")
+        super().__init__(c,f"{fuel}_price",grade_name(fuel,"Fuel price" if fuel=="diesel" else "Gas price"),"mdi:gas-station-outline")
     @property
     def available(self):
         return super().available and not self.data.get("local_stale") and self.native_value is not None
@@ -77,7 +105,7 @@ class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
     def __init__(self,c,kind,horizon=7,fuel="regular"):
         suffix={"trend":"price trend","change":"predicted price change","change_date":"next significant change date","confidence":"forecast confidence","forecast":"price forecast","price":f"{horizon}-day price forecast"}[kind]
         self.fuel=fuel
-        super().__init__(c,f"{fuel}_{kind}_{horizon}",grade_name(fuel,suffix[:1].upper()+suffix[1:]),"mdi:chart-line")
+        super().__init__(c,f"{fuel}_{kind}_{horizon}",grade_name(fuel,suffix[:1].upper()+suffix[1:]),FORECAST_ICONS[kind])
         self.kind=kind; self.horizon=horizon
         if kind in ("price","change","forecast"):
             self._attr_native_unit_of_measurement="USD/gal"
@@ -86,6 +114,14 @@ class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
             self._attr_device_class=SensorDeviceClass.ENUM
             self._attr_options=list(TREND_STATES)
             self._attr_translation_key="price_trend"
+    @property
+    def icon(self):
+        if self.kind=="trend":
+            return DIRECTION_ICONS.get(self.native_value, UNKNOWN_ICON)
+        if self.native_value==COLLECTING_DATA:
+            return COLLECTING_ICON
+        return self._attr_icon
+
     @property
     def predictions(self):
         return self.data.get("forecasts",{}).get(self.fuel,{})
@@ -156,7 +192,7 @@ class ExpectedChangeSensor(GasEntity, SensorEntity):
 
     @property
     def result(self):
-        return expected_change(self.data.get("forecasts", {}).get("regular", {}))
+        return expected_change(self.data.get("forecasts", {}).get(self.fuel, {}))
 
     @property
     def available(self):
@@ -168,7 +204,7 @@ class ExpectedChangeSensor(GasEntity, SensorEntity):
 
     @property
     def icon(self):
-        return {"Increase": "mdi:trending-up", "Decrease": "mdi:trending-down"}.get(self.native_value, "mdi:trending-neutral")
+        return DIRECTION_ICONS.get(self.native_value, UNKNOWN_ICON)
 
     @property
     def extra_state_attributes(self):
@@ -183,9 +219,9 @@ class ExpectedChangeSensor(GasEntity, SensorEntity):
 class RecommendationSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
     def __init__(self,c,kind,fuel="regular"):
         self.fuel=fuel
-        names={"action":("Recommended Action","mdi:gas-station"),
-               "days_until_increase":("Days Until Expected Increase","mdi:calendar-clock"),
-               "expected_increase":("Expected Price Increase","mdi:trending-up")}
+        names={"action":("Recommended Action","mdi:gas-station-outline"),
+               "days_until_increase":("Days Until Expected Increase","mdi:calendar-arrow-right"),
+               "expected_increase":("Expected Price Increase","mdi:cash-plus")}
         name,icon=names[kind]
         super().__init__(c,kind if fuel=="regular" else f"{fuel}_{kind}",grade_name(fuel,name),icon)
         self.kind=kind
@@ -206,6 +242,14 @@ class RecommendationSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
         return missing_value_presentation(result.get(self.kind),reason)
 
     @property
+    def icon(self):
+        if self.kind=="action":
+            return ACTION_ICONS.get(self.native_value, UNKNOWN_ICON)
+        if self.native_value==COLLECTING_DATA:
+            return COLLECTING_ICON
+        return self._attr_icon
+
+    @property
     def device_class(self):
         if self.kind=="days_until_increase" and self.native_value==COLLECTING_DATA:
             return None
@@ -223,7 +267,7 @@ class RecommendationSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
 class MarketSensor(GasEntity,SensorEntity):
     _attr_state_class=SensorStateClass.MEASUREMENT
     def __init__(self,c,kind,name,unit):
-        super().__init__(c,kind,name,"mdi:oil" if kind=="oil" else "mdi:chart-line")
+        super().__init__(c,kind,name,MARKET_ICONS[kind])
         self.kind=kind
         self._attr_native_unit_of_measurement=unit
         self._attr_suggested_display_precision=2
@@ -251,7 +295,7 @@ class DatabaseSizeSensor(GasEntity,SensorEntity):
     _attr_suggested_display_precision=2
 
     def __init__(self,c):
-        super().__init__(c,"database_size","Database size","mdi:database")
+        super().__init__(c,"database_size","Database size","mdi:database-outline")
 
     @property
     def native_value(self):
@@ -263,7 +307,11 @@ class SourceStatusSensor(GasEntity,SensorEntity):
     _attr_options=list(SOURCE_STATUS_STATES)
     _attr_translation_key="source_status"
     def __init__(self,c):
-        super().__init__(c,"source_status","Data source status","mdi:server-network")
+        super().__init__(c,"source_status","Data source status",SOURCE_ICONS["initializing"])
+    @property
+    def icon(self):
+        return SOURCE_ICONS.get(self.native_value, UNKNOWN_ICON)
+
     @property
     def native_value(self):
         states=self.data.get("market_states",{})

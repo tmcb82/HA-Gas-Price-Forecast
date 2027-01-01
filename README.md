@@ -1,10 +1,12 @@
 # Gas Price Forecast
 
+<img src="custom_components/gas_price_forecast/brand/icon.png" width="96" alt="Gas Price Forecast icon">
+
 **A Home Assistant integration for monitoring regular, mid-grade, premium and diesel fuel prices and forecasting potential price increases and decreases across the United States.**
 
 Gas Price Forecast brings AAA's average fuel prices for your state or metropolitan area into Home Assistant. It analyzes local price history, crude oil prices, wholesale gasoline prices and other fuel-market indicators to estimate how retail fuel prices may change over the next 1, 3, 7 or 14 days.
 
-The integration provides price forecasts, refueling recommendations and historical tracking through native Home Assistant entities. You can use those entities in your own dashboards, notifications and automations.
+The integration provides price forecasts, refueling recommendations and historical tracking through native Home Assistant entities. Purpose-specific Material Design Icons reflect forecast direction, refueling recommendations, data collection and market-source connectivity consistently across all selected grades. You can use those entities in your own dashboards, notifications and automations.
 
 **Choose your fuel grades:** Regular unleaded, Mid-Grade, Premium (High-Grade) and Diesel. Select any combination during setup or change it later under Configure. Each selected fuel has its own retail price, forecasts, confidence and learning history. Regular is selected by default. No custom dashboard card or YAML configuration is required.
 

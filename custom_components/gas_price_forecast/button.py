@@ -13,7 +13,7 @@ class EiaTestButton(GasEntity,ButtonEntity):
     _attr_entity_category=EntityCategory.DIAGNOSTIC
 
     def __init__(self,coordinator):
-        super().__init__(coordinator,"eia_test","Test EIA connection","mdi:connection")
+        super().__init__(coordinator,"eia_test","Test EIA connection","mdi:lan-connect")
 
     async def async_press(self):
         await self.coordinator.async_test_eia()

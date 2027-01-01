@@ -749,6 +749,40 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ids["entry_diesel_action"].native_value,"Wait")
                 self.assertEqual(ids["entry_premium_action"].native_value,"Fill Up Now")
                 self.assertEqual(ids["entry_diesel_wholesale"]._attr_name,"Wholesale diesel price")
+                # Each grade must use its own direction and its own forecast icon.
+                c.data["forecasts"]={
+                    "regular":{str(h):{"trend":"rising"} for h in (1,3,7,14)},
+                    "midgrade":{str(h):{"trend":"stable"} for h in (1,3,7,14)},
+                    "premium":{str(h):{"trend":"falling"} for h in (1,3,7,14)},
+                    "diesel":{str(h):{"confidence_reason":"insufficient_history"} for h in (1,3,7,14)},
+                }
+                for fuel,state,icon in (
+                    ("regular","Increase","mdi:trending-up"),
+                    ("midgrade","No Change","mdi:trending-neutral"),
+                    ("premium","Decrease","mdi:trending-down"),
+                    ("diesel","Collecting data","mdi:progress-clock"),
+                ):
+                    expected_change=ids[f"entry_{fuel}_expected_change"]
+                    self.assertEqual(expected_change.native_value,state)
+                    self.assertEqual(expected_change.icon,icon)
+                    self.assertEqual(ids[f"entry_{fuel}_trend_7"].icon,icon)
+                    self.assertEqual(ids[f"entry_{fuel}_price"]._attr_icon,"mdi:gas-station-outline")
+                self.assertEqual(ids["entry_premium_action"].icon,"mdi:gas-station-outline")
+                self.assertEqual(ids["entry_diesel_action"].icon,"mdi:clock-outline")
+                self.assertEqual(ids["entry_diesel_price_7"].icon,"mdi:progress-clock")
+                self.assertEqual(ids["entry_diesel_confidence_7"].icon,"mdi:progress-clock")
+                self.assertEqual(ids["entry_diesel_wholesale"]._attr_icon,"mdi:cash-multiple")
+                self.assertEqual(ids["entry_diesel_supply"]._attr_icon,"mdi:storage-tank-outline")
+                source=ids["entry_source_status"]
+                self.assertEqual(source.icon,"mdi:cloud-sync-outline")
+                for states,icon in (
+                    ({"oil":"available","wholesale":"available"},"mdi:cloud-check-outline"),
+                    ({"oil":"available","wholesale":"missing"},"mdi:cloud-alert-outline"),
+                    ({"oil":"missing","wholesale":"missing"},"mdi:cloud-off-outline"),
+                ):
+                    c.data["market_states"]=states
+                    self.assertEqual(source.icon,icon)
+                c.data.pop("market_states")
                 c.config["fuels"]=["diesel"]
                 only=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),only.extend)
@@ -779,6 +813,7 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("collecting_data",by_key["regular_trend_7"]._attr_options)
                 self.assertEqual(by_key["regular_expected_change"].native_value,"Collecting data")
                 self.assertEqual(by_key["action"].native_value,"Collecting data")
+                self.assertEqual(by_key["action"].icon,"mdi:progress-clock")
                 for h,p in c.data["forecasts"]["regular"].items():
                     p.update(trend="stable",price=3.0,change=0.0,confidence=0.0)
                 c.data["forecasts"]["regular"]["7"].update(trend="rising",change=.15,price=3.15)
