@@ -184,8 +184,43 @@ PRAGMA user_version=5;
 COMMIT;
 """
 
+# Each analyzer has its own immutable daily trial. A shared, non-null report
+# ID marks comparisons taken against the same retail/model snapshot.
+_AI_COMPARISON_MIGRATION = """
+BEGIN IMMEDIATE;
+DROP INDEX IF EXISTS ai_trial_target;
+ALTER TABLE ai_trials RENAME TO ai_trials_v5;
+CREATE TABLE ai_trials (
+    entry_id TEXT NOT NULL REFERENCES locations(entry_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    horizon TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    threshold REAL NOT NULL,
+    target TEXT NOT NULL,
+    origin_price REAL NOT NULL,
+    baseline_change REAL NOT NULL,
+    candidate_change REAL NOT NULL,
+    applied_change REAL NOT NULL,
+    weight REAL NOT NULL,
+    actual_change REAL,
+    fuel TEXT NOT NULL DEFAULT 'regular',
+    report_id INTEGER,
+    PRIMARY KEY(entry_id,fuel,day,horizon,agent)
+);
+INSERT INTO ai_trials(entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,
+    baseline_change,candidate_change,applied_change,weight,actual_change,fuel)
+SELECT entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,
+    baseline_change,candidate_change,applied_change,weight,actual_change,fuel FROM ai_trials_v5;
+DROP TABLE ai_trials_v5;
+CREATE INDEX ai_trial_target ON ai_trials(entry_id,fuel,target) WHERE actual_change IS NULL;
+PRAGMA user_version=6;
+COMMIT;
+"""
+
 _AI_ATTEMPTS = """
-SELECT day,agent,record,slot FROM ai_updates WHERE entry_id=? AND day<=?
+SELECT day,agent,record,slot,id FROM ai_updates WHERE entry_id=? AND day<=?
 ORDER BY day DESC,id DESC
 """
 
@@ -236,7 +271,7 @@ class HistoryDatabase:
         with closing(sqlite3.connect(self.path, timeout=30)) as con:
             con.execute("PRAGMA foreign_keys=ON")
             version=con.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise sqlite3.DatabaseError("Unsupported Gas Price Forecast database version")
             if version == 0:
                 con.executescript(_SCHEMA)
@@ -250,6 +285,8 @@ class HistoryDatabase:
                 con.executescript(_MANUAL_AI_MIGRATION)
             if version<5:
                 con.executescript(_AI_WINDOWS_MIGRATION)
+            if version<6:
+                con.executescript(_AI_COMPARISON_MIGRATION)
             with con:
                 yield con
 
@@ -353,7 +390,7 @@ class HistoryDatabase:
             (entry_id,cutoff,day))}
         # Search past failed/interrupted attempts for the last valid completion.
         last_success=None
-        for _,_,record,_ in con.execute(_AI_ATTEMPTS,(entry_id,day)):
+        for _,_,record,_,_ in con.execute(_AI_ATTEMPTS,(entry_id,day)):
             try:
                 last_success=successful_ai_timestamp(json.loads(record))
             except (TypeError,ValueError):
@@ -416,7 +453,7 @@ class HistoryDatabase:
                 return None
             with self._connection() as con:
                 row=con.execute(_AI_ATTEMPTS+" LIMIT 1",(entry_id,day)).fetchone()
-                return {**json.loads(row[2]),"day":row[0],"agent":row[1],"slot":row[3]} if row else None
+                return {**json.loads(row[2]),"day":row[0],"agent":row[1],"slot":row[3],"report_id":row[4]} if row else None
 
     def claim_ai_update(self, entry_id, day, agent, slot, trigger="scheduled"):
         """Atomically reserve one window, or archive an explicit extra manual request."""
@@ -448,29 +485,34 @@ class HistoryDatabase:
             if self._closed:
                 return []
             with self._connection() as con:
-                pending=con.execute("SELECT day,horizon,target,origin_price FROM ai_trials WHERE entry_id=? AND fuel=? AND actual_change IS NULL AND target<=? AND day>=?",(entry_id,fuel,day,cutoff)).fetchall()
+                pending=con.execute("SELECT day,horizon,target,origin_price FROM ai_trials WHERE entry_id=? AND fuel=? AND agent=? AND actual_change IS NULL AND target<=? AND day>=?",(entry_id,fuel,agent,day,cutoff)).fetchall()
                 updates=[]
                 for origin,horizon,target,price in pending:
                     actual=observed.get(target)
                     if actual is not None:
-                        updates.append((round(actual-price,4),entry_id,fuel,origin,horizon))
-                con.executemany("UPDATE ai_trials SET actual_change=? WHERE entry_id=? AND fuel=? AND day=? AND horizon=? AND actual_change IS NULL",updates)
+                        updates.append((round(actual-price,4),entry_id,fuel,origin,horizon,agent))
+                con.executemany("UPDATE ai_trials SET actual_change=? WHERE entry_id=? AND fuel=? AND day=? AND horizon=? AND agent=? AND actual_change IS NULL",updates)
                 con.row_factory=sqlite3.Row
-                return [dict(row) for row in con.execute("""SELECT day,horizon,target,baseline_change,candidate_change,actual_change
+                return [dict(row) for row in con.execute("""SELECT day,horizon,target,origin_price,baseline_change,candidate_change,actual_change,report_id
                     FROM ai_trials WHERE entry_id=? AND fuel=? AND day>=? AND target<=? AND agent=? AND provider=? AND mode=? AND threshold=?
                     AND actual_change IS NOT NULL ORDER BY day,horizon""",(entry_id,fuel,cutoff,day,agent,provider,mode,threshold))]
 
-    def record_ai_trials(self, entry_id, day, agent, provider, mode, threshold, trials, fuel="regular"):
-        """Freeze the first paired prediction for each analysis day and horizon."""
+    def record_ai_trials(self, entry_id, day, agent, provider, mode, threshold, trials, fuel="regular",report_id=None):
+        """Compatibility helper: record a single analyzer's first daily trial."""
+        self.record_ai_comparisons(entry_id,day,provider,mode,threshold,{agent:trials},fuel,report_id)
+
+    def record_ai_comparisons(self, entry_id, day, provider, mode, threshold, comparisons, fuel="regular",report_id=None):
+        """Atomically archive both candidates; never replace a first daily trial."""
         with _LOCK:
             if self._closed:
                 return
             with self._connection() as con:
                 con.executemany("""INSERT OR IGNORE INTO ai_trials
-                    (entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,baseline_change,candidate_change,applied_change,weight,fuel)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,baseline_change,candidate_change,applied_change,weight,fuel,report_id)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     ((entry_id,day,h,agent,provider,mode,threshold,p["target"],p["origin_price"],p["baseline_change"],
-                      p["candidate_change"],p["applied_change"],p["weight"],fuel) for h,p in trials.items()))
+                      p["candidate_change"],p["applied_change"],p["weight"],fuel,report_id)
+                     for agent,trials in comparisons.items() for h,p in trials.items()))
 
     def close(self):
         """Prevent an unloaded coordinator's in-flight poll from recreating data."""

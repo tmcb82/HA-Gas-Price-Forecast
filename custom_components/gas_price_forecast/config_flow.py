@@ -6,11 +6,17 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import DOMAIN, DEFAULTS, STATES, FUELS, selected_fuels
 from .sources import aaa, markets, SourceError
 from .news import valid_tavily_key
+from .gemini import discover_gemini_agents, selected_agent, NONE
 
 def select(options,multiple=False):
     return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],mode=selector.SelectSelectorMode.LIST if multiple else selector.SelectSelectorMode.DROPDOWN,multiple=multiple))
 
 def settings_schema(values,hass):
+    agents={NONE:"Disabled — Tavily local analysis only"}
+    agents.update({key:item["label"] for key,item in discover_gemini_agents(hass).items()})
+    selected=selected_agent(values)
+    if selected not in agents:
+        agents[selected]="Previously selected Gemini agent (not currently eligible)"
     return vol.Schema({
         vol.Required("fuels",default=list(selected_fuels(values))):select(FUELS,multiple=True),
         vol.Required("forecast",default=values["forecast"]):bool,
@@ -26,6 +32,7 @@ def settings_schema(values,hass):
         vol.Required("refresh_hours",default=values["refresh_hours"]):selector.NumberSelector(selector.NumberSelectorConfig(min=3,max=24,step=1,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="h")),
         vol.Required("ai_enabled",default=values.get("ai_enabled",False)):bool,
         vol.Optional("tavily_api_key",default=values.get("tavily_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        vol.Required("gemini_agent",default=selected):select(agents),
     })
 
 async def validate_settings(hass, state, data):
@@ -35,6 +42,9 @@ async def validate_settings(hass, state, data):
     data["fuels"]=list(selected_fuels(data))
     if data.get("ai_enabled") and data["forecast"] and not valid_tavily_key(data.get("tavily_api_key")):
         return {"tavily_api_key":"tavily_key_required"}
+    agent=data.get("gemini_agent",NONE)
+    if data.get("ai_enabled") and data["forecast"] and agent!=NONE and (not isinstance(agent,str) or agent not in discover_gemini_agents(hass)):
+        return {"gemini_agent":"gemini_agent_required"}
     if data["forecast"] and data["provider"]=="fred" and not data.get("fred_api_key","").strip():
         return {"fred_api_key":"fred_key_required"}
     if data["forecast"] and data["provider"]=="trading_economics" and not data.get("api_key","").strip():

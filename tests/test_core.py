@@ -947,8 +947,11 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 ai_source=by_key["ai_source"]
                 self.assertEqual(ai_source._attr_name,"AI Source")
                 self.assertEqual(ai_source._attr_entity_category,"diagnostic")
-                self.assertEqual(set(ai_source._attr_options),{"None","Tavily"})
+                self.assertEqual(set(ai_source._attr_options),{"None","Tavily","Tavily + Google Gemini"})
                 self.assertEqual(ai_source.native_value,"Tavily")
+                c.config["gemini_agent"]="ai_task.gemini"
+                self.assertEqual(ai_source.native_value,"Tavily + Google Gemini")
+                c.config["gemini_agent"]="none"
                 c.config["ai_enabled"]=False
                 self.assertEqual(ai_source.native_value,"None")
                 c.config["ai_enabled"]=True

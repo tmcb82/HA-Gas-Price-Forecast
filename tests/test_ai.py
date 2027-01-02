@@ -143,7 +143,7 @@ class AIDatabaseTests(unittest.TestCase):
         self.assertEqual(db.ai_feedback("entry","2027-01-02",{"2027-01-02":3.05},"legacy-agent","eia","market",.05)[0]["actual_change"],-.05)
         self.assertEqual(db.ai_feedback("entry","2027-01-02",{},ANALYZER,"eia","market",.05),[])
         with sqlite3.connect(path) as con:
-            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],5)
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],6)
             self.assertEqual(con.execute("SELECT fuel,actual_change FROM ai_trials ORDER BY fuel").fetchall(),[("diesel",.2),("regular",-.05)])
 
     def test_v3_and_v4_report_migration_preserves_order_and_success(self):
@@ -168,7 +168,7 @@ class AIDatabaseTests(unittest.TestCase):
             self.assertIsNotNone(db.claim_ai_update("entry",DAY,ANALYZER,0))
             self.assertEqual(db.latest_ai("entry",DAY)["status"],"started")
             with sqlite3.connect(path) as con:
-                self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],5)
+                self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0],6)
                 self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_updates").fetchone()[0],3 if version==4 else 2)
 
     def test_restart_keeps_windows_and_manual_attempts_and_success(self):

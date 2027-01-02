@@ -5,6 +5,7 @@ from homeassistant.const import UnitOfInformation
 from homeassistant.helpers.entity import EntityCategory
 from .const import DOMAIN,HORIZONS,PADD,TREND_STATES,SOURCE_STATUS_STATES,FUELS,GASOLINE_FUELS,selected_fuels
 from .entity import GasEntity
+from .gemini import selected_agent,NONE
 from .engine import expected_change,confidence_presentation,next_change_presentation,missing_value_presentation,COLLECTING_DATA
 
 COLLECTING_ICON = "mdi:progress-clock"
@@ -346,7 +347,7 @@ class AIAssistedPredictionsSensor(GasEntity,SensorEntity):
 class AISourceSensor(GasEntity,SensorEntity):
     _attr_entity_category=EntityCategory.DIAGNOSTIC
     _attr_device_class=SensorDeviceClass.ENUM
-    _attr_options=["None","Tavily"]
+    _attr_options=["None","Tavily","Tavily + Google Gemini"]
 
     def __init__(self,c):
         super().__init__(c,"ai_source","AI Source","mdi:robot-outline")
@@ -359,7 +360,7 @@ class AISourceSensor(GasEntity,SensorEntity):
     def native_value(self):
         if not ai_predictions_enabled(self.coordinator.config):
             return "None"
-        return "Tavily"
+        return "Tavily + Google Gemini" if selected_agent(self.coordinator.config)!=NONE else "Tavily"
 
 
 class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
@@ -463,5 +464,6 @@ class SourceStatusSensor(GasEntity,SensorEntity):
                 "last_checked":self.data.get("updated_at"),
                 "history_storage":self.data.get("storage_counts",{}),
                 "ai_news_search_method":"tavily",
+                "gemini_analysis_configured":selected_agent(self.coordinator.config)!=NONE,
                 "tavily_api_key_configured":bool((self.coordinator.config.get("tavily_api_key") or "").strip()),
                 "ai_news":self.data.get("ai_news",{"status":"disabled"}),"ai_news_by_fuel":self.data.get("ai_news_by_fuel",{})}

@@ -32,7 +32,8 @@
           "advanced_market": "Use additional market indicators",
           "ai_enabled": "Enable AI-assisted predictions",
           "tavily_api_key": "Tavily API key",
-          "fuels": "Fuel grades"
+          "fuels": "Fuel grades",
+          "gemini_agent": "Gemini analysis agent (optional)"
         },
         "data_description": {
           "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
@@ -45,9 +46,10 @@
           "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
           "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button.",
           "advanced_market": "Use applicable supplemental market indicators. Diesel uses refinery utilization, not gasoline-specific production, demand or retail benchmarks.",
-          "ai_enabled": "Use Tavily news with built-in local analysis at 6:30 AM, 12:30 PM and 5:30 PM Eastern. No separate AI agent required. Forecasts begin in comparison-only mode.",
+          "ai_enabled": "Use Tavily news at 6:30 AM, 12:30 PM and 5:30 PM Eastern. Local analysis is always available, with optional Gemini comparison.",
           "tavily_api_key": "Get a free key at app.tavily.com and paste it here. Required only when AI-assisted predictions and forecasting are enabled.",
-          "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history."
+          "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history.",
+          "gemini_agent": "Choose a Google Gemini AI Task (preferred) or Conversation agent configured with gemini-3.5-flash-lite. Disable Google Search and all control/external tools. Gemini uses only Tavily evidence; a model quota or API failure falls back to local analysis. Leave Disabled to use Tavily alone."
         }
       }
     },
@@ -57,7 +59,8 @@
       "api_key_required": "A Trading Economics API key is required.",
       "fred_key_required": "A FRED API key is required.",
       "fuel_required": "Select at least one fuel grade.",
-      "tavily_key_required": "Enter a valid Tavily API key to enable news analysis."
+      "tavily_key_required": "Enter a valid Tavily API key to enable news analysis.",
+      "gemini_agent_required": "Configure a Gemini 3.5 Flash-Lite AI Task or Conversation agent with Google Search and control/external tools disabled, or select Disabled."
     },
     "abort": {
       "already_configured": "This location is already configured."
@@ -81,7 +84,8 @@
           "advanced_market": "Use additional market indicators",
           "ai_enabled": "Enable AI-assisted predictions",
           "tavily_api_key": "Tavily API key",
-          "fuels": "Fuel grades"
+          "fuels": "Fuel grades",
+          "gemini_agent": "Gemini analysis agent (optional)"
         },
         "data_description": {
           "provider": "EIA or FRED provide the same spot market price series. FRED requires a registered free key. Trading Economics requires a subscription.",
@@ -94,9 +98,10 @@
           "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
           "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button.",
           "advanced_market": "Use applicable supplemental market indicators. Diesel uses refinery utilization, not gasoline-specific production, demand or retail benchmarks.",
-          "ai_enabled": "Use Tavily news with built-in local analysis at 6:30 AM, 12:30 PM and 5:30 PM Eastern. No separate AI agent required. Forecasts begin in comparison-only mode.",
+          "ai_enabled": "Use Tavily news at 6:30 AM, 12:30 PM and 5:30 PM Eastern. Local analysis is always available, with optional Gemini comparison.",
           "tavily_api_key": "Get a free key at app.tavily.com and paste it here. Required only when AI-assisted predictions and forecasting are enabled.",
-          "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history."
+          "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history.",
+          "gemini_agent": "Choose a Google Gemini AI Task (preferred) or Conversation agent configured with gemini-3.5-flash-lite. Disable Google Search and all control/external tools. Gemini uses only Tavily evidence; a model quota or API failure falls back to local analysis. Leave Disabled to use Tavily alone."
         }
       }
     },
@@ -106,7 +111,8 @@
       "api_key_required": "A Trading Economics API key is required.",
       "fred_key_required": "A FRED API key is required.",
       "fuel_required": "Select at least one fuel grade.",
-      "tavily_key_required": "Enter a valid Tavily API key to enable news analysis."
+      "tavily_key_required": "Enter a valid Tavily API key to enable news analysis.",
+      "gemini_agent_required": "Configure a Gemini 3.5 Flash-Lite AI Task or Conversation agent with Google Search and control/external tools disabled, or select Disabled."
     }
   },
   "entity": {

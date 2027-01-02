@@ -1,4 +1,4 @@
-"""Tavily-only local news analysis, persistent windows and bounded learned adjustments."""
+"""Tavily news, optional Gemini analysis and independently validated adjustments."""
 from datetime import date, datetime, time, timedelta, timezone
 from statistics import mean
 from zoneinfo import ZoneInfo
@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from .const import HORIZONS, GASOLINE_FUELS
 from .learning import direction
 from .news import search_articles, analyze_articles, valid_tavily_key, NewsSearchError
+from .gemini import selected_agent, analyze_with_gemini, discover_gemini_agents, learning_key, NONE
 
 EASTERN=ZoneInfo("America/New_York")
 RESEARCH_TIMES=(time(6,30),time(12,30),time(17,30))
@@ -92,6 +93,62 @@ def learn_weights(rows,threshold):
     return result
 
 
+def compare_analyzers(local_rows,gemini_rows,threshold):
+    """Select Gemini only on same-report paired outcomes and a chronological holdout.
+
+    Historical local-only trials remain eligible for local learning but do not
+    count as a head-to-head comparison. No same-day or mismatched snapshot can
+    inflate the sample count; the weight is selected only on the older half.
+    """
+    result={}
+    gemini={(r["day"],str(r["horizon"])):r for r in gemini_rows}
+    for horizon in HORIZONS:
+        h=str(horizon)
+        pairs=[]
+        for left in local_rows:
+            if str(left["horizon"])!=h or left.get("report_id") is None:
+                continue
+            right=gemini.get((left["day"],h))
+            if not right or any(left.get(k)!=right.get(k) for k in
+                    ("report_id","target","origin_price","baseline_change","actual_change")):
+                continue
+            if max(abs(r["candidate_change"]-r["baseline_change"]) for r in (left,right))>=.005:
+                pairs.append((left,right))
+        pairs.sort(key=lambda pair:pair[0]["day"])
+        stats={"samples":len(pairs),"winner":"local_rules","gemini_weight":0.0}
+        result[h]=stats
+        if len(pairs)<12:
+            continue
+        holdout=pairs[len(pairs)//2:]
+        train=[pair for pair in pairs[:len(pairs)//2] if pair[0]["target"]<=holdout[0][0]["day"]]
+        if len(train)<6 or len(holdout)<6:
+            continue
+        stats.update(training_samples=len(train),holdout_samples=len(holdout))
+        def metric(records,method,weight):
+            predictions=[pair[method]["baseline_change"]+weight*(pair[method]["candidate_change"]-pair[method]["baseline_change"]) for pair in records]
+            actual=[pair[method]["actual_change"] for pair in records]
+            return (mean(abs(a-p) for a,p in zip(actual,predictions)),
+                    mean(direction(a,threshold)==direction(p,threshold) for a,p in zip(actual,predictions)))
+        def improves(old,new):
+            return old[0]>0 and new[0]<=old[0]*.95 and new[1]>=old[1]
+        options=(.25,.5) if len(pairs)>=24 else (.25,)
+        train_base=metric(train,0,0)
+        weights=[]
+        for method in (0,1):
+            good=[w for w in options if improves(train_base,metric(train,method,w))]
+            weights.append(min(good,key=lambda w:metric(train,method,w)[0]) if good else 0.0)
+        lw,gw=weights
+        hold_base=metric(holdout,0,0)
+        hold_local=metric(holdout,0,lw)
+        hold_gemini=metric(holdout,1,gw)
+        stats.update(local_weight=lw,tested_gemini_weight=gw,baseline_mae=round(hold_base[0],4),
+            local_mae=round(hold_local[0],4),gemini_mae=round(hold_gemini[0],4),
+            local_direction_accuracy=round(hold_local[1],4),gemini_direction_accuracy=round(hold_gemini[1],4))
+        if gw and improves(metric(train,0,lw),metric(train,1,gw)) and improves(hold_base,hold_gemini) and improves(hold_local,hold_gemini):
+            stats.update(winner="gemini",gemini_weight=gw)
+    return result
+
+
 def overlay(baseline,analysis,learned,origin,threshold,fuel="regular"):
     """Keep the statistical forecast exactly intact until a weight passes evaluation."""
     sig=signals(analysis,origin,fuel)
@@ -124,9 +181,11 @@ def configuration_error(config):
 
 
 async def research(hass,config,day):
-    """One bounded Tavily retrieval; analyze its excerpts locally, with no AI service."""
+    """Retrieve once, analyze locally and optionally send the same excerpts to Gemini."""
     articles=await search_articles(hass,config,day)
-    return analyze_articles(articles,config,day)
+    local=analyze_articles(articles,config,day)
+    gemini=await analyze_with_gemini(hass,config,day,articles)
+    return {**local,"gemini":gemini}
 
 
 async def _research_result(hass,config,day,trigger):
@@ -137,7 +196,7 @@ async def _research_result(hass,config,day,trigger):
     except Exception as exc:
         # Do not expose raw response bodies, request details or credential values.
         result={"status":"failed","error":type(exc).__name__}
-    return {**result,"research_method":"tavily","analysis_method":"local_rules","trigger":trigger,
+    return {**result,"research_method":"tavily","analysis_method":"hybrid" if result.get("gemini",{}).get("status") in ("complete","no_evidence") else "local_rules","trigger":trigger,
             "checked_at":datetime.now(timezone.utc).isoformat()}
 
 
@@ -149,7 +208,7 @@ async def _claim_and_run(hass,database,entry_id,config,day,slot,trigger):
         return None
     result=await _research_result(hass,config,day,trigger)
     await db(database.complete_ai_update,entry_id,attempt,ANALYZER,result)
-    return {**result,"day":day,"agent":ANALYZER,"slot":slot}
+    return {**result,"day":day,"agent":ANALYZER,"slot":slot,"report_id":attempt}
 
 
 async def scheduled_research(hass,database,entry_id,config,now):
@@ -208,19 +267,76 @@ async def daily_assistance(hass,database,entry_id,config,baseline,observed,origi
         if age not in (0,1):
             return baseline,{**info,"status":"waiting_for_analysis"}
         info.update(analysis=analysis)
+        agent=selected_agent(config)
         if analysis["status"] not in ("complete","no_evidence"):
-            return baseline,{**info,"status":"analysis_"+analysis["status"]}
+            return baseline,{**info,"status":"analysis_"+analysis["status"],
+                "gemini_status":"disabled" if agent==NONE else "skipped_news_unavailable"}
+        gemini=analysis.get("gemini") or {"status":"awaiting_analysis"}
+        if agent==NONE:
+            gemini={"status":"disabled"}
+        elif gemini.get("agent")!=agent:
+            gemini={"status":"awaiting_analysis","agent":agent}
+        elif gemini.get("status") in ("complete","no_evidence"):
+            # A report cached before an agent was reconfigured or disabled may
+            # not be used to adjust prices under a different configuration.
+            try:
+                current=discover_gemini_agents(hass,agent).get(agent)
+            except Exception:
+                current=None
+            if not current or not current["available"]:
+                gemini={"status":"agent_unavailable","agent":agent,
+                    "error_detail":"Gemini is no longer eligible; using local analysis"}
+        info["gemini_status"]=gemini.get("status","awaiting_analysis")
+        if gemini.get("error_detail"):
+            info["gemini_warning"]=gemini["error_detail"]
         if origin!=day or not baseline:
             return baseline,{**info,"status":"retail_data_not_current"}
         rows=await db(database.ai_feedback,entry_id,day,observed,ANALYZER,config["provider"],mode,config["threshold"],fuel)
         learned=learn_weights(rows,config["threshold"])
         info["learning"]=learned
-        if analysis["status"]=="no_evidence":
+        use_gemini=gemini.get("status") in ("complete","no_evidence")
+        if not use_gemini and analysis["status"]=="no_evidence":
             return baseline,{**info,"status":"no_evidence"}
-        adjusted,trials=overlay(baseline,analysis,learned,origin,config["threshold"],fuel)
-        if analysis["day"]==day:
-            await db(database.record_ai_trials,entry_id,day,ANALYZER,config["provider"],mode,config["threshold"],trials,fuel)
+        adjusted,local_trials=overlay(baseline,analysis,learned,origin,config["threshold"],fuel)
+        comparisons={ANALYZER:local_trials}
+        info["selected_analyzers"]={h:"local_rules" for h in baseline}
+        if use_gemini:
+            key=learning_key(agent)
+            try:
+                gemini_rows=await db(database.ai_feedback,entry_id,day,observed,key,config["provider"],mode,config["threshold"],fuel)
+                paired=compare_analyzers(rows,gemini_rows,config["threshold"])
+                independent=learn_weights(gemini_rows,config["threshold"])
+                info.update(gemini_learning=independent,paired_learning=paired,analysis_method="hybrid")
+                gemini_weights={h:{**s,"weight":s["gemini_weight"]} for h,s in paired.items()}
+                gemini_output,gemini_trials=overlay(baseline,{**gemini,"day":analysis["day"]},
+                    gemini_weights,origin,config["threshold"],fuel)
+                comparisons[key]=gemini_trials
+                for h in baseline:
+                    selected=paired.get(h,{}).get("winner","local_rules")
+                    info["selected_analyzers"][h]=selected
+                    if selected=="gemini":
+                        adjusted[h]=gemini_output[h]
+                        local_trials[h].update(weight=0.0,applied_change=baseline[h]["change"])
+                    else:
+                        gemini_trials[h].update(weight=0.0,applied_change=baseline[h]["change"])
+                    adjusted[h]["ai_assistance"].update(selected_analyzer=selected,
+                        local_candidate_change=local_trials[h]["candidate_change"],
+                        gemini_candidate_change=gemini_trials[h]["candidate_change"])
+            except Exception as exc:
+                # Keep a usable, independently validated local forecast even
+                # if Gemini-specific evaluation/storage lookup fails.
+                info.update(gemini_status="evaluation_failed",gemini_warning=type(exc).__name__,
+                    analysis_method="local_rules")
+                adjusted,local_trials=overlay(baseline,analysis,learned,origin,config["threshold"],fuel)
+                comparisons={ANALYZER:local_trials}
+                use_gemini=False
+                info["selected_analyzers"]={h:"local_rules" for h in baseline}
+        if analysis["day"]==day and (analysis["status"]=="complete" or use_gemini and gemini["status"]=="complete"):
+            await db(database.record_ai_comparisons,entry_id,day,config["provider"],mode,config["threshold"],
+                comparisons,fuel,analysis.get("report_id"))
         applied=any(p["ai_assistance"]["adjustment"] for p in adjusted.values())
+        if not applied and analysis["status"]=="no_evidence" and (not use_gemini or gemini.get("status")!="complete"):
+            return baseline,{**info,"status":"no_evidence"}
         return adjusted,{**info,"status":"applied" if applied else "comparison_only"}
     except Exception as exc:
         return baseline,{**info,"status":"ai_error","error":type(exc).__name__}
