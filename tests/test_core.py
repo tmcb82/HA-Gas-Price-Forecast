@@ -791,9 +791,10 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
         ha_const.UnitOfInformation=types.SimpleNamespace(BYTES="B",MEBIBYTES="MiB")
         ha_entity=types.ModuleType("homeassistant.helpers.entity")
         ha_entity.EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic")
-        ha_core=types.ModuleType("homeassistant.core")
-        ha_core.callback=lambda f:f
-        with patch.dict(sys.modules,{"homeassistant.components.sensor":ha_sensor,"homeassistant.const":ha_const,"homeassistant.helpers.entity":ha_entity,"homeassistant.core":ha_core,"gas_price_forecast.entity":gas_entity}):
+        from zoneinfo import ZoneInfo
+        ha_util=types.ModuleType("homeassistant.util")
+        ha_util.dt=types.SimpleNamespace(as_local=lambda stamp:stamp.astimezone(ZoneInfo("America/New_York")))
+        with patch.dict(sys.modules,{"homeassistant.components.sensor":ha_sensor,"homeassistant.const":ha_const,"homeassistant.helpers.entity":ha_entity,"homeassistant.util":ha_util,"gas_price_forecast.entity":gas_entity}):
             module=importlib.import_module("gas_price_forecast.sensor")
             try:
                 c=types.SimpleNamespace(config={**DEFAULTS,"state":"OH"},data={"recommendation":{"action":"Fill Up Now","days_until_increase":2,"expected_increase":.18},"recommendation_fuel":"regular"})
@@ -981,49 +982,36 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ai_status.native_value,"Disabled")
                 self.assertEqual(age.native_value,"Disabled")
                 c.config["forecast"]=True
-                stamp=datetime(2027,1,1,17,30,tzinfo=timezone.utc)
+                # The successful timestamp remains in UTC for persistence,
+                # but the state uses HA's local zone and an exact US date/time.
+                stamp=datetime(2027,1,2,2,7,59,tzinfo=timezone.utc)
                 c.last_successful_ai_update=stamp.isoformat()
-                for seconds,state,delay in ((0,"0 seconds",1),(1,"1 second",1),(59.5,"59 seconds",.5),
-                    (60,"1 minute",60),(3599,"59 minutes",1),(3600,"1 hour",3600),
-                    (86399,"23 hours",1),(86400,"1 day",86400),(172800,"2 days",86400)):
-                    self.assertEqual(module.elapsed_presentation(stamp.isoformat(),stamp+timedelta(seconds=seconds)),(state,delay))
-                self.assertEqual(module.elapsed_presentation("2027-01-01",stamp),(None,None))
+                self.assertEqual(age.native_value,"1/1/2027 9:07 PM")
                 self.assertEqual(age.extra_state_attributes,{"last_successful_update":stamp.isoformat()})
-                # Verify a local timer, transition to minutes, replacement on
-                # coordinator refresh, and cancellation when the entity unloads.
-                from unittest.mock import Mock
-                ha_event=types.ModuleType("homeassistant.helpers.event")
-                cancelled=[]
-                def schedule(hass,delay,action):
-                    token=object()
-                    return lambda:cancelled.append(token)
-                ha_event.async_call_later=Mock(side_effect=schedule)
-                with patch.dict(sys.modules,{"homeassistant.helpers.event":ha_event}),patch.object(module,"datetime",wraps=datetime) as clock:
-                    clock.now.return_value=stamp+timedelta(seconds=59.5)
-                    await age.async_added_to_hass()
-                    self.assertEqual(age.native_value,"59 seconds")
-                    self.assertEqual(ha_event.async_call_later.call_args.args[1],.5)
-                    clock.now.return_value=stamp+timedelta(seconds=60)
-                    age._async_age_tick(clock.now.return_value)
-                    self.assertEqual(age.writes,1)
-                    self.assertEqual(age.native_value,"1 minute")
-                    self.assertEqual(ha_event.async_call_later.call_args.args[1],60)
-                    age._handle_coordinator_update()
-                    self.assertEqual(len(cancelled),1)
-                    self.assertEqual(age.writes,2)
-                    for remove in age.removers:
-                        remove()
-                    self.assertEqual(len(cancelled),2)
-                    self.assertIsNone(age._age_unsub)
-                    c.config["ai_enabled"]=False
-                    self.assertEqual(age.native_value,"Disabled")
-                    self.assertEqual(age.extra_state_attributes["last_successful_update"],stamp.isoformat())
-                    scheduled=ha_event.async_call_later.call_count
-                    age._schedule_age_update()
-                    self.assertEqual(ha_event.async_call_later.call_count,scheduled)
-                    self.assertIsNone(age._age_unsub)
-                    c.config["ai_enabled"]=True
-                    self.assertEqual(age.native_value,"1 minute")
+                for value,expected in (
+                    ("2027-01-01T05:00:00+00:00","1/1/2027 12:00 AM"),
+                    ("2027-01-01T17:05:00+00:00","1/1/2027 12:05 PM"),
+                    ("2027-07-04T13:07:00+00:00","7/4/2027 9:07 AM"),
+                    ("2027-11-05T23:08:00+00:00","11/5/2027 7:08 PM"),
+                    ("2027-01-01",None),("invalid",None),(None,None)):
+                    self.assertEqual(module.last_update_presentation(value),expected)
+                with patch.object(ha_util.dt,"as_local",side_effect=lambda value:value.astimezone(ZoneInfo("America/Los_Angeles"))):
+                    self.assertEqual(age.native_value,"1/1/2027 6:07 PM")
+                await age.async_added_to_hass()
+                self.assertEqual(age.removers,[])
+                # Coordinator updates alone refresh the state; no elapsed timer.
+                age._handle_coordinator_update()
+                self.assertEqual(age.writes,1)
+                self.assertEqual(age.native_value,"1/1/2027 9:07 PM")
+                c.config["ai_enabled"]=False
+                self.assertEqual(age.native_value,"Disabled")
+                self.assertEqual(age.extra_state_attributes["last_successful_update"],stamp.isoformat())
+                c.config["ai_enabled"]=True
+                self.assertEqual(age.native_value,"1/1/2027 9:07 PM")
+                c.last_successful_ai_update="2027-01-02T17:09:00+00:00"
+                age._handle_coordinator_update()
+                self.assertEqual(age.writes,2)
+                self.assertEqual(age.native_value,"1/2/2027 12:09 PM")
                 c.config={**DEFAULTS,"forecast":False}
                 entities=[]
                 await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),entities.extend)

@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
-from homeassistant.core import callback
+from datetime import datetime
+from homeassistant.util import dt as dt_util
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from homeassistant.const import UnitOfInformation
 from homeassistant.helpers.entity import EntityCategory
@@ -313,21 +313,17 @@ def ai_predictions_enabled(config):
     return bool(config.get("forecast") and config.get("ai_enabled"))
 
 
-def elapsed_presentation(stamp, now):
-    """Return human-readable elapsed time and seconds until the next state change."""
+def last_update_presentation(stamp):
+    """Display a saved UTC timestamp using Home Assistant's local time zone."""
     try:
         previous=datetime.fromisoformat(stamp)
         if previous.tzinfo is None:
-            return None,None
-        elapsed=(now-previous).total_seconds()
+            return None
+        local=dt_util.as_local(previous)
     except (TypeError,ValueError,OverflowError):
-        return None,None
-    if elapsed<0:
-        return "0 seconds",1-elapsed
-    for unit,label in ((86400,"day"),(3600,"hour"),(60,"minute"),(1,"second")):
-        if elapsed>=unit or unit==1:
-            count=int(elapsed//unit)
-            return f"{count} {label}{'' if count==1 else 's'}",max(.05,unit-elapsed%unit)
+        return None
+    meridiem="AM" if local.hour<12 else "PM"
+    return f"{local.month}/{local.day}/{local.year:04d} {local.hour%12 or 12}:{local.minute:02d} {meridiem}"
 
 
 class AIAssistedPredictionsSensor(GasEntity,SensorEntity):
@@ -372,7 +368,6 @@ class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
 
     def __init__(self,c):
         super().__init__(c,"last_successful_ai_assisted_update","Last Successful AI-Assisted Update","mdi:clock-outline")
-        self._age_unsub=None
 
     @property
     def available(self):
@@ -386,44 +381,12 @@ class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
     def native_value(self):
         if not ai_predictions_enabled(self.coordinator.config):
             return "Disabled"
-        value,_=elapsed_presentation(self.last_success,datetime.now(timezone.utc))
+        value=last_update_presentation(self.last_success)
         return COLLECTING_DATA if value is None else value
 
     @property
     def extra_state_attributes(self):
         return {"last_successful_update":self.last_success}
-
-    async def async_added_to_hass(self):
-        await super().async_added_to_hass()
-        self.async_on_remove(self._cancel_age_update)
-        self._schedule_age_update()
-
-    @callback
-    def _cancel_age_update(self):
-        if self._age_unsub is not None:
-            self._age_unsub()
-            self._age_unsub=None
-
-    @callback
-    def _schedule_age_update(self):
-        self._cancel_age_update()
-        if not ai_predictions_enabled(self.coordinator.config):
-            return
-        _,delay=elapsed_presentation(self.last_success,datetime.now(timezone.utc))
-        if delay is not None:
-            from homeassistant.helpers.event import async_call_later
-            self._age_unsub=async_call_later(self.hass,delay,self._async_age_tick)
-
-    @callback
-    def _async_age_tick(self,_now):
-        self._age_unsub=None
-        self.async_write_ha_state()
-        self._schedule_age_update()
-
-    @callback
-    def _handle_coordinator_update(self):
-        super()._handle_coordinator_update()
-        self._schedule_age_update()
 
 
 class SourceStatusSensor(GasEntity,SensorEntity):
