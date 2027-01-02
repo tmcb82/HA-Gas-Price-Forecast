@@ -352,8 +352,7 @@ class AIButtonTests(unittest.IsolatedAsyncioTestCase):
             hass=types.SimpleNamespace(data={"gas_price_forecast":{"entry":c}})
             add=Mock()
             await module.async_setup_entry(hass,types.SimpleNamespace(entry_id="entry"),add)
-            eia,ai=add.call_args.args[0]
-            self.assertEqual(eia.key,"eia_test")
+            ai,=add.call_args.args[0]
             self.assertEqual(ai.key,"ai_request")
             self.assertEqual(ai.name,"Request AI-Assisted Update")
             self.assertEqual(ai._attr_entity_category,"diagnostic")

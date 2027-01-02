@@ -17,7 +17,7 @@ sys.modules[pkg.__name__]=pkg
 from gas_price_forecast.sources import parse_aaa,parse_eia_daily,parse_eia_weekly,parse_te_history,SourceError
 from gas_price_forecast.forecast import forecast,fit,predict,shift
 from gas_price_forecast.const import STATES,PADD,DEFAULTS,TREND_STATES,SOURCE_STATUS_STATES
-from gas_price_forecast.sources import parse_fred,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,probe_eia_api,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
+from gas_price_forecast.sources import parse_fred,markets,eia_resilient,parse_eia_api,eia_api,eia_http_detail,parse_fred_api,fred_api,eia_request,parse_wpsr_csv,EiaRequestGate,EIA_WPSR_URL,parse_advanced_report,advanced_markets
 from gas_price_forecast.engine import active_market,build_forecasts,expected_change,confidence_presentation,refueling_recommendation,next_change_presentation,missing_value_presentation,fuel_storage,ForecastCache,market_for_fuel,fuel_modes,merge_market_observations
 
 class SourcesTest(unittest.TestCase):
@@ -270,29 +270,16 @@ class FREDApiTests(unittest.IsolatedAsyncioTestCase):
         market={"oil":{"2026-12-28":80.9,"2026-12-30":100}}
         self.assertEqual(forecast(local,market,"2026-12-31","eia",.05),forecast(local,market,"2026-12-31","fred",.05))
 
-class EIADiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+class EIARequestTests(unittest.IsolatedAsyncioTestCase):
     def test_native_api_route(self):
-        url,p=eia_request("RWTC",route="native",length=1)
+        url,p=eia_request("RWTC",route="native")
         self.assertEqual(url,"https://api.eia.gov/v2/petroleum/pri/spt/data/")
-        self.assertEqual(p,{"frequency":"daily","data[0]":"value","facets[series][]":"RWTC","sort[0][column]":"period","sort[0][direction]":"desc","length":1})
+        self.assertEqual(p,{"frequency":"daily","data[0]":"value","facets[series][]":"RWTC","sort[0][column]":"period","sort[0][direction]":"desc","length":350})
         url,p=eia_request("WGTSTP21",weekly=True,route="native")
         self.assertEqual(url,"https://api.eia.gov/v2/petroleum/stoc/wstk/data/")
         self.assertEqual(p["frequency"],"weekly")
         self.assertEqual(p["facets[series][]"],"WGTSTP21")
-
-    async def test_ui_connection_uses_single_observation(self):
-        with patch("gas_price_forecast.sources.fetch",new=AsyncMock(return_value={"response":{"data":[{"series":"RWTC","period":"2026-12-29","value":"80.9"}]}})) as fetch:
-            r=await probe_eia_api(None,asyncio.to_thread,"test-key","native",date(2026,12,31))
-            self.assertEqual(fetch.await_args.args[2]["length"],1)
-        self.assertEqual(r,{"status":"connected","route":"native","observation_date":"2026-12-29","value":80.9})
-        self.assertNotIn("test-key",str(r))
-
-    async def test_ui_connection_missing_key_and_denial(self):
-        with patch("gas_price_forecast.sources.eia_api",new=AsyncMock(side_effect=SourceError("api.eia.gov: HTTP 403"))) as api:
-            self.assertEqual((await probe_eia_api(None,asyncio.to_thread,"","legacy"))["status"],"no_api_key")
-            api.assert_not_awaited()
-            r=await probe_eia_api(None,asyncio.to_thread,"test-key","legacy")
-        self.assertEqual(r,{"status":"failed","route":"legacy","error":"api.eia.gov: HTTP 403"})
+        self.assertEqual(p["length"],70)
 
     async def test_gate_defers_after_403(self):
         gate=EiaRequestGate()
@@ -577,7 +564,7 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
             config_entries.async_update_entry.assert_called_once_with(entry,version=4,data={"state":"OH","provider":"fred","fuels":["premium"]},options={"threshold":.08,"fuels":["diesel"]})
             self.assertTrue(await module.async_setup_entry(hass,entry))
             config_entries.async_forward_entry_setups.assert_awaited_once_with(entry,["sensor","button"])
-            self.assertEqual({c.args[0] for c in registry.async_remove.call_args_list},{"sensor.regular_price","sensor.regular_change_7","binary_sensor.regular_alert_rising","sensor.premium_price","binary_sensor.midgrade_alert_falling","sensor.action"})
+            self.assertEqual({c.args[0] for c in registry.async_remove.call_args_list},{"sensor.regular_price","sensor.regular_change_7","binary_sensor.regular_alert_rising","sensor.premium_price","binary_sensor.midgrade_alert_falling","sensor.action","button.eia_test"})
 
 
 class StateDisplayTests(unittest.TestCase):
@@ -839,7 +826,6 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.data["ai_news"]={"status":"complete","analysis":{"events":[]}}
                 c.data["ai_news_by_fuel"]={"regular":c.data["ai_news"]}
                 c.config["ai_enabled"]=True
-                c.eia_test=None
                 status=next(e for e in entities if e._attr_unique_id=="entry_source_status")
                 forecast_entity=next(e for e in entities if e._attr_unique_id=="entry_regular_forecast_7")
                 self.assertEqual(status.extra_state_attributes["ai_news"],c.data["ai_news"])

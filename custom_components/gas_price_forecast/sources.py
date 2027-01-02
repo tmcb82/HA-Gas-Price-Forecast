@@ -15,7 +15,7 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/3.7.1 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.7.2 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -359,9 +359,9 @@ def parse_eia_api(payload, series, today=None):
         raise SourceError("EIA API returned no usable observations")
     return data
 
-def eia_request(series, weekly=False, route="legacy", length=None):
+def eia_request(series, weekly=False, route="legacy"):
     """Both documented v2 query formats use the same underlying series."""
-    length = length if length is not None else (70 if weekly else 350)
+    length = 70 if weekly else 350
     if route == "native":
         resource = "stoc/wstk" if weekly else "pri/spt"
         return f"https://api.eia.gov/v2/petroleum/{resource}/data/", {
@@ -372,22 +372,11 @@ def eia_request(series, weekly=False, route="legacy", length=None):
         }
     return EIA_API_URL+f"PET.{series}.{'W' if weekly else 'D'}", {"length":length}
 
-async def eia_api(session, series, executor, key, weekly=False, today=None, route="legacy", length=None):
+async def eia_api(session, series, executor, key, weekly=False, today=None, route="legacy"):
     today = today or date.today()
-    url, params = eia_request(series, weekly, route, length)
+    url, params = eia_request(series, weekly, route)
     payload = await fetch(session,url,{"api_key":key,**params},json=True,timeout=25)
     return await executor(parse_eia_api,payload,series,today)
-
-async def probe_eia_api(session, executor, key, route, today=None):
-    """One real WTI observation from the HA host; never expose credentials."""
-    if not key:
-        return {"status":"no_api_key", "route":route}
-    try:
-        values = await eia_api(session,"RWTC",executor,key,today=today,route=route,length=1)
-        day = max(values)
-        return {"status":"connected", "route":route, "observation_date":day, "value":values[day]}
-    except Exception as exc:
-        return {"status":"failed", "route":route, "error":error_message(exc)}
 
 def parse_wpsr_csv(text, series, today=None):
     today = today or date.today()

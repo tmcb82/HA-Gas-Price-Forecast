@@ -8,7 +8,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from .const import DOMAIN, DEFAULTS, PADD, GASOLINE_FUELS, selected_fuels
-from .sources import aaa, markets, error_message, probe_eia_api, advanced_markets, advanced_series, WeeklyReport
+from .sources import aaa, markets, error_message, advanced_markets, advanced_series, WeeklyReport
 from .forecast import shift
 from .engine import ForecastCache, active_market, refueling_recommendation, merge_market_observations, fuel_modes
 from .learning import record_forecasts, evaluate_ledger
@@ -35,9 +35,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.cached=None
         self.market_error=None
         self.storage_error=None
-        self.eia_test=None
         self.last_successful_ai_update=None
-        self.eia_test_lock=asyncio.Lock()
         self._ai_lock=asyncio.Lock()
         self._manual_ai_task=None
         self._scheduled_ai_task=None
@@ -129,17 +127,6 @@ class GasCoordinator(DataUpdateCoordinator):
         if result.get("status") not in ("complete","no_evidence"):
             raise HomeAssistantError(result.get("error_detail") or result.get("error") or
                 "AI update unsuccessful; check the Tavily API key and news search diagnostics")
-
-    async def async_test_eia(self):
-        if self._ai_stopping or self.eia_test_lock.locked():
-            return
-        async with self.eia_test_lock:
-            now=datetime.now(ZoneInfo("America/New_York")).date()
-            key=(self.config.get("eia_api_key") or "").strip()
-            self.eia_test=await probe_eia_api(self.session,self.hass.async_add_executor_job,key,self.config["eia_route"],now)
-            self.eia_test["checked_at"]=datetime.now(timezone.utc).isoformat()
-            if not self._ai_stopping:
-                self.async_update_listeners()
 
     async def async_load(self):
         previous=await self.store.async_load()

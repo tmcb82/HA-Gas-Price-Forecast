@@ -137,7 +137,6 @@ The first forecasts may be provisional while local history is being collected. M
 | AI Source | Tavily, or Tavily + Google Gemini when optional Gemini analysis is configured; None when AI assistance is disabled. Actual Gemini availability and selected forecast methods appear in the AI news diagnostics. |
 | Last Successful AI-Assisted Update | Time since the last successful AI research report, displayed in seconds, minutes, hours or days. The actual UTC completion timestamp is available as an attribute. |
 | Request AI-Assisted Update | Diagnostic button that immediately requests fresh Tavily market news and runs local and configured optional Gemini analysis, including after a failed scheduled attempt. Unavailable when AI assistance is disabled. |
-| Test EIA connection | Diagnostic button that tests the configured EIA API connection from Home Assistant. |
 
 Each selected grade gets its own retail price sensor and the same 13 forecasting and recommendation sensors when forecasting is enabled. Existing regular-grade entity names and IDs are unchanged; additional grades use Mid-Grade, Premium or Diesel prefixes (for example, Premium Expected Change or Diesel Recommended Action). Crude oil, diagnostics and the appropriate wholesale and inventory sensors are shared, rather than duplicated for every grade. With forecasting disabled, only selected retail price sensors, Database size and the three AI diagnostic sensors are created; existing disabled forecast entity registry IDs are retained for when forecasting is re-enabled. The wholesale and inventory sensors depend on the selected grades and their corresponding settings. Additional model details, validation results, forecast intervals, AI results and supporting data appear as attributes rather than separate entities.
 
@@ -220,7 +219,6 @@ Start with the **Data source status** sensor under **Developer Tools → States*
 - `market_states` and `market_errors` — status and sanitized errors for each enabled market source.
 - `market_sources` and `market_observations` — active data sources and observation dates.
 - `forecast_mode` and `forecast_modes` — overall and per-fuel modes indicating how available data is being used.
-- `eia_connection_test` — result of the diagnostic button, when used.
 - `history_storage` and `ai_news` — archived record counts and optional AI analysis status.
 
 ### Common issues
@@ -230,7 +228,7 @@ Start with the **Data source status** sensor under **Developer Tools → States*
 | Integration does not appear after installing | Verify the HACS repository type is Integration, confirm the files were downloaded, and restart Home Assistant. |
 | AAA fuel price is unavailable | Check internet access, the configured location and AAA publication date. Retail observations more than one day old are considered stale. If AAA does not publish a selected grade for an area, that grade is unavailable without blocking the others. |
 | Market data unavailable / `market_data_unavailable` | Read `market_errors`. AAA may still work independently; a local-only forecast can remain available. |
-| EIA HTTP 403 | Use the **Test EIA connection** button. Confirm the registered key and native v2 request format. An HTML denial page is not proof that the key is invalid; the request may be blocked upstream. |
+| EIA HTTP 403 | Check the `market_errors` attribute on **Data source status** after a normal refresh. Confirm the registered key and native v2 request format. An HTML denial page is not proof that the key is invalid; the request may be blocked upstream. |
 | FRED timeouts or unavailable market sources | Check Home Assistant's network access, DNS and provider status. If EIA spot prices are denied, try the FRED provider with a valid free key. Regional inventory is independently sourced from EIA and can be disabled if unavailable. |
 | Trading Economics data unavailable | Verify the API credentials and that the subscription includes historical commodity data. An unavailable crude oil history does not suppress an independently available gasoline history. Rate-limited requests are deferred until the next refresh. |
 | Collecting data | Leave the integration installed so it can accumulate real daily price observations and completed forecast outcomes. |

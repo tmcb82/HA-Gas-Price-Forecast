@@ -12,7 +12,7 @@ def desired_entity_keys(config):
     keys={"database_size","ai_assisted_predictions","ai_source","last_successful_ai_assisted_update",*(f"{f}_price" for f in fuels)}
     if not config["forecast"]:
         return keys
-    keys.update(("source_status","oil","eia_test","ai_request"))
+    keys.update(("source_status","oil","ai_request"))
     for fuel in fuels:
         keys.update(f"{fuel}_{kind}_7" for kind in ("trend","change","change_date","confidence","forecast"))
         keys.update(f"{fuel}_price_{h}" for h in HORIZONS)
