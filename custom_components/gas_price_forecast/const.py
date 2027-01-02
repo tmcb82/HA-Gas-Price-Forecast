@@ -27,4 +27,4 @@ HORIZONS = (1, 3, 7, 14)
 ADVANCED_MARKET_KINDS = ("regional_price","refinery_utilization","gasoline_production","gasoline_demand")
 TREND_STATES = ("rising", "falling", "stable", "collecting_data")
 SOURCE_STATUS_STATES = ("initializing", "connected", "partial", "market_data_unavailable")
-DEFAULTS = {"fuels": ["regular"], "forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "advanced_market": True, "threshold": 0.05, "refresh_hours": 6, "ai_enabled": False, "ai_agent": "none", "ai_time": "12:30:00"}
+DEFAULTS = {"fuels": ["regular"], "forecast": True, "provider": "eia", "api_key": "", "eia_api_key": "", "eia_route": "native", "fred_api_key": "", "wholesale": True, "regional": True, "advanced_market": True, "threshold": 0.05, "refresh_hours": 6, "ai_enabled": False, "ai_agent": "none", "ai_search_method": "tavily", "tavily_api_key": "", "ai_time": "12:30:00"}

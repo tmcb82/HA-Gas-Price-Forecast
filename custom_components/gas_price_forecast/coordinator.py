@@ -106,7 +106,7 @@ class GasCoordinator(DataUpdateCoordinator):
             await self.async_refresh()
         if result.get("status") not in ("complete","no_evidence"):
             raise HomeAssistantError(result.get("error_detail") or result.get("error") or
-                "AI update unsuccessful; check that the selected AI agent is available and web search is enabled")
+                "AI update unsuccessful; check the selected AI agent and news search configuration")
 
     async def async_test_eia(self):
         if self._ai_stopping or self.eia_test_lock.locked():

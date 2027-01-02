@@ -24,7 +24,7 @@ from gas_price_forecast.const import DEFAULTS
 
 DAY="2027-01-01"
 AGENT="ai_task.openai"
-CFG={**DEFAULTS,"state":"OH","metro":"Columbus","ai_enabled":True,"ai_agent":AGENT}
+CFG={**DEFAULTS,"state":"OH","metro":"Columbus","ai_enabled":True,"ai_agent":AGENT,"ai_search_method":"agent_search"}
 BASE={"1":{"date":"2027-01-02","price":3.0,"change":0.0,"trend":"stable","method":"ensemble",
            "confidence":80,"confidence_reason":None,"low":2.9,"high":3.1,"direction_probabilities":{"stable":80}}}
 
@@ -215,12 +215,20 @@ class AIDiscoveryTests(unittest.TestCase):
             states=types.SimpleNamespace(get=lambda e:types.SimpleNamespace(state="unknown",attributes={"supported_features":4 if e.endswith("image") else "invalid" if e.endswith("badfeature") else 1})),
             services=types.SimpleNamespace(has_service=lambda *a:True))
         with patch.dict(sys.modules,{"homeassistant.helpers":helper}):
-            self.assertEqual(set(discover_agents(hass)),{"ai_task.openai","conversation.gemini"})
-            self.assertEqual(set(discover_agents(hass,"conversation.gemini")),{"conversation.gemini"})
+            self.assertEqual(set(discover_agents(hass,method="agent_search")),{"ai_task.openai","conversation.gemini"})
+            self.assertEqual(set(discover_agents(hass)),{"ai_task.nosearch"})
+            self.assertEqual(set(discover_agents(hass,method="any")),{"ai_task.openai","conversation.gemini","ai_task.nosearch"})
+            configs["ai_task.nosearch"].options={"code_execution":True}
+            self.assertEqual(discover_agents(hass),{})
+            configs["ai_task.nosearch"].options={}
+            configs["conversation.gemini"].subentries["b"].data["enable_google_search_tool"]=False
+            self.assertEqual(set(discover_agents(hass)),{"conversation.gemini","ai_task.nosearch"})
+            configs["conversation.gemini"].subentries["b"].data["enable_google_search_tool"]=True
+            self.assertEqual(set(discover_agents(hass,"conversation.gemini",method="agent_search")),{"conversation.gemini"})
             self.assertEqual(discover_agents(hass,"conversation.missing"),{})
             # A read-only-looking subentry must not override parent tool permissions.
             configs["ai_task.openai"].options={"llm_hass_api":["assist"]}
-            self.assertEqual(set(discover_agents(hass)),{"conversation.gemini"})
+            self.assertEqual(set(discover_agents(hass,method="agent_search")),{"conversation.gemini"})
 
 
 class AIDatabaseTests(unittest.TestCase):

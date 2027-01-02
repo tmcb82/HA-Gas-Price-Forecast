@@ -5,15 +5,16 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import DOMAIN, DEFAULTS, STATES, FUELS, selected_fuels
 from .sources import aaa, markets, SourceError
-from .ai import discover_agents
+from .ai import discover_agents, search_method, SEARCH_METHODS
+from .news import valid_tavily_key
 from datetime import time
 
 def select(options,multiple=False):
     return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],mode=selector.SelectSelectorMode.LIST if multiple else selector.SelectSelectorMode.DROPDOWN,multiple=multiple))
 
 def settings_schema(values,hass):
-    compatible=discover_agents(hass)
-    agents={"none":"Select a web-search-enabled AI agent" if compatible else "No compatible web-search AI agent configured"}
+    compatible=discover_agents(hass,method="any")
+    agents={"none":"Select an AI news analysis agent" if compatible else "No compatible read-only AI agent configured"}
     agents.update({key:item["label"] for key,item in compatible.items()})
     selected=values.get("ai_agent","none")
     if selected not in agents:
@@ -32,6 +33,8 @@ def settings_schema(values,hass):
         vol.Required("threshold",default=values["threshold"]):selector.NumberSelector(selector.NumberSelectorConfig(min=.01,max=.5,step=.01,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="USD/gal")),
         vol.Required("refresh_hours",default=values["refresh_hours"]):selector.NumberSelector(selector.NumberSelectorConfig(min=3,max=24,step=1,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="h")),
         vol.Required("ai_enabled",default=values.get("ai_enabled",False)):bool,
+        vol.Required("ai_search_method",default=search_method(values)):select(SEARCH_METHODS),
+        vol.Optional("tavily_api_key",default=values.get("tavily_api_key","")):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
         vol.Required("ai_agent",default=selected):select(agents),
         vol.Required("ai_time",default=values.get("ai_time","12:30:00")):selector.TimeSelector(),
     })
@@ -42,8 +45,13 @@ async def validate_settings(hass, state, data):
         return {"fuels":"fuel_required"}
     data["fuels"]=list(selected_fuels(data))
     if data.get("ai_enabled") and data["forecast"]:
-        if data.get("ai_agent") not in discover_agents(hass):
-            return {"ai_agent":"ai_agent_required"}
+        method=search_method(data)
+        if not isinstance(method,str) or method not in SEARCH_METHODS:
+            return {"ai_search_method":"ai_invalid_search_method"}
+        if method=="tavily" and not valid_tavily_key(data.get("tavily_api_key")):
+            return {"tavily_api_key":"tavily_key_required"}
+        if data.get("ai_agent") not in discover_agents(hass,method=method):
+            return {"ai_agent":"ai_analyzer_required" if method=="tavily" else "ai_agent_required"}
         try:
             if time.fromisoformat(data.get("ai_time","")).tzinfo is not None:
                 raise ValueError

@@ -472,4 +472,6 @@ class SourceStatusSensor(GasEntity,SensorEntity):
                 "forecast_modes":self.data.get("forecast_modes",{}),
                 "last_checked":self.data.get("updated_at"),
                 "history_storage":self.data.get("storage_counts",{}),
+                "ai_news_search_method":self.coordinator.config.get("ai_search_method","tavily"),
+                "tavily_api_key_configured":bool((self.coordinator.config.get("tavily_api_key") or "").strip()),
                 "ai_news":self.data.get("ai_news",{"status":"disabled"}),"ai_news_by_fuel":self.data.get("ai_news_by_fuel",{})}
