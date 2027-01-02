@@ -316,6 +316,7 @@ class HomeAssistantStorageHooksTests(unittest.IsolatedAsyncioTestCase):
                 result=await c._async_update_data()
                 self.assertNotIn("diesel",result["prices"])
                 self.assertNotIn("diesel",result["forecasts"])
+                self.assertIn("diesel",result["aaa_error"])
                 self.assertIn("premium",result["forecasts"])
                 self.assertEqual(c.observed["diesel"][day],4.5)
                 archived=c.database.load_or_migrate("columbus","eia",None,TODAY)

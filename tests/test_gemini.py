@@ -108,6 +108,14 @@ class ReportTests(unittest.TestCase):
         result=parse_report(report(event(sources=[{"article_id":"A1","quote":QUOTE,"url":"https://evil.example"}])),ARTICLES,CFG,DAY)
         self.assertEqual(result["events"][0]["sources"][0]["url"],"https://eia.gov/news")
 
+    def test_invalid_citation_cannot_be_hidden_by_valid_official_source(self):
+        valid={"article_id":"A1","quote":QUOTE}
+        for invalid in ({"article_id":"A99","quote":QUOTE},
+                        {"article_id":"A1","quote":"This quotation is not in the article"}):
+            for refs in ([valid,invalid],[invalid,valid]):
+                with self.subTest(refs=refs),self.assertRaises(GeminiReportError):
+                    parse_report(report(event(sources=refs)),ARTICLES,CFG,DAY)
+
     def test_independent_sources_age_and_duplicates(self):
         one=screen_articles([item("https://reuters.com/a")],DAY)
         with self.assertRaises(GeminiReportError):
@@ -305,6 +313,18 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(con.execute("SELECT agent,candidate_change FROM ai_trials ORDER BY agent").fetchall(),
                     [(learning_key(AGENT),.1),(ANALYZER,0.)])
 
+    async def test_combined_feedback_failure_preserves_local_prediction(self):
+        with patch("gas_price_forecast.ai.search_articles",new=AsyncMock(return_value=ARTICLES)),patch(
+                "gas_price_forecast.gemini.discover_gemini_agents",return_value=ELIGIBLE),patch(
+                "gas_price_forecast.ai.discover_gemini_agents",return_value=ELIGIBLE),patch.object(
+                self.db,"ai_feedback_many",side_effect=[sqlite3.OperationalError("private detail"),{ANALYZER:[]}]):
+            forecast,info=await self.call()
+            self.assertEqual(forecast["1"]["price"],3.)
+            self.assertEqual(info["status"],"comparison_only")
+            self.assertEqual(info["gemini_status"],"evaluation_failed")
+            self.assertEqual(info["gemini_warning"],"OperationalError")
+            self.assertNotIn("private detail",str(info))
+
     async def test_verified_paired_winner_applies_then_disabled_or_unavailable_falls_back(self):
         local,gemini=paired_rows()
         for l,g in zip(local,gemini):
@@ -335,6 +355,48 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PairedMigrationTests(unittest.TestCase):
+    def test_batch_feedback_is_equivalent_to_independent_queries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database=HistoryDatabase(pathlib.Path(temp)/"history.db")
+            database.load_or_migrate("entry","eia",None,date.fromisoformat(DAY))
+            key=learning_key(AGENT)
+            def trial(price):
+                return {"1":{"target":"2027-01-02","origin_price":price,"baseline_change":0.,
+                    "candidate_change":.05,"applied_change":0.,"weight":0.}}
+            database.record_ai_comparisons("entry",DAY,"eia","market",.05,
+                {ANALYZER:trial(3.),key:trial(3.1)},"regular",1)
+            observed={"2027-01-02":3.2}
+            both=database.ai_feedback_many("entry","2027-01-02",observed,(ANALYZER,key),"eia","market",.05)
+            self.assertEqual(len(both[ANALYZER]),1)
+            self.assertEqual(both[ANALYZER][0]["actual_change"],.2)
+            self.assertEqual(both[key][0]["actual_change"],.1)
+            for agent in (ANALYZER,key):
+                self.assertEqual(both[agent],database.ai_feedback("entry","2027-01-02",observed,agent,"eia","market",.05))
+            database.close()
+            self.assertEqual(database.ai_feedback_many("entry","2027-01-02",observed,(ANALYZER,key),"eia","market",.05),
+                {ANALYZER:[],key:[]})
+
+    def test_repeated_trials_skip_sqlite_and_failed_write_remains_retryable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database=HistoryDatabase(pathlib.Path(temp)/"history.db")
+            database.load_or_migrate("entry","eia",None,date.fromisoformat(DAY))
+            trial={"target":"2027-01-02","origin_price":3.,"baseline_change":0.,
+                "candidate_change":.05,"applied_change":0.,"weight":0.}
+            def save(trials):
+                database.record_ai_comparisons("entry",DAY,"eia","market",.05,{ANALYZER:trials},"regular",1)
+            with patch.object(database,"_connection",side_effect=sqlite3.OperationalError):
+                with self.assertRaises(sqlite3.OperationalError):
+                    save({"1":trial})
+            with patch.object(database,"_connection",wraps=database._connection) as connect:
+                save({"1":trial})
+                save({"1":{**trial,"candidate_change":.1}})
+                self.assertEqual(connect.call_count,1)
+                save({"1":trial,"3":{**trial,"target":"2027-01-04"}})
+                self.assertEqual(connect.call_count,2)
+            with sqlite3.connect(database.path) as con:
+                self.assertEqual(con.execute("SELECT horizon,candidate_change FROM ai_trials ORDER BY horizon").fetchall(),
+                    [("1",.05),("3",.05)])
+
     def test_v5_archive_and_local_trials_survive_and_new_agents_are_independent(self):
         with tempfile.TemporaryDirectory() as temp:
             path=pathlib.Path(temp)/"gas.db"

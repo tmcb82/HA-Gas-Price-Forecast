@@ -256,6 +256,8 @@ class HistoryDatabase:
         self.path = Path(path)
         self._closed = False
         self._saved = None
+        self._trial_day = None
+        self._trial_keys = set()
 
     @contextmanager
     def _connection(self):
@@ -407,6 +409,8 @@ class HistoryDatabase:
         """Import the old store once, transactionally; subsequent loads prefer SQLite."""
         with _LOCK, self._connection() as con:
             self._saved=None
+            self._trial_day=None
+            self._trial_keys.clear()
             if not con.execute("SELECT 1 FROM locations WHERE entry_id=?",(entry_id,)).fetchone():
                 saved=fuel_storage(legacy or {})
                 self._write(con,entry_id,saved,saved.get("provider") or provider,today)
@@ -479,23 +483,38 @@ class HistoryDatabase:
                     (_json(result),entry_id,attempt_id,agent))
 
     def ai_feedback(self, entry_id, day, observed, agent, provider, mode, threshold, fuel="regular"):
-        """Score exact target-day prices, retaining all paired trials indefinitely."""
+        """Return scored trials for a single analyzer."""
+        return self.ai_feedback_many(entry_id,day,observed,(agent,),provider,mode,threshold,fuel)[agent]
+
+    def ai_feedback_many(self, entry_id, day, observed, agents, provider, mode, threshold, fuel="regular"):
+        """Score and retrieve independent analyzer trials in one SQLite transaction."""
+        agents=tuple(dict.fromkeys(agents))
+        result={agent:[] for agent in agents}
+        if not agents:
+            return result
         cutoff=(date.fromisoformat(day)-timedelta(days=180)).isoformat()
+        placeholders=",".join("?" for _ in agents)
         with _LOCK:
             if self._closed:
-                return []
+                return result
             with self._connection() as con:
-                pending=con.execute("SELECT day,horizon,target,origin_price FROM ai_trials WHERE entry_id=? AND fuel=? AND agent=? AND actual_change IS NULL AND target<=? AND day>=?",(entry_id,fuel,agent,day,cutoff)).fetchall()
+                pending=con.execute(f"""SELECT day,horizon,target,origin_price,agent FROM ai_trials
+                    WHERE entry_id=? AND fuel=? AND agent IN ({placeholders})
+                    AND actual_change IS NULL AND target<=? AND day>=?""",(entry_id,fuel,*agents,day,cutoff))
                 updates=[]
-                for origin,horizon,target,price in pending:
+                for origin,horizon,target,price,agent in pending:
                     actual=observed.get(target)
                     if actual is not None:
                         updates.append((round(actual-price,4),entry_id,fuel,origin,horizon,agent))
                 con.executemany("UPDATE ai_trials SET actual_change=? WHERE entry_id=? AND fuel=? AND day=? AND horizon=? AND agent=? AND actual_change IS NULL",updates)
                 con.row_factory=sqlite3.Row
-                return [dict(row) for row in con.execute("""SELECT day,horizon,target,origin_price,baseline_change,candidate_change,actual_change,report_id
-                    FROM ai_trials WHERE entry_id=? AND fuel=? AND day>=? AND target<=? AND agent=? AND provider=? AND mode=? AND threshold=?
-                    AND actual_change IS NOT NULL ORDER BY day,horizon""",(entry_id,fuel,cutoff,day,agent,provider,mode,threshold))]
+                # Reuse one connection but return the same compact row shape
+                # and indexed ordered query as independent analyzer reads.
+                for agent in agents:
+                    result[agent]=[dict(row) for row in con.execute("""SELECT day,horizon,target,origin_price,baseline_change,candidate_change,actual_change,report_id
+                        FROM ai_trials WHERE entry_id=? AND fuel=? AND day>=? AND target<=? AND agent=? AND provider=? AND mode=? AND threshold=?
+                        AND actual_change IS NOT NULL ORDER BY day,horizon""",(entry_id,fuel,cutoff,day,agent,provider,mode,threshold))]
+        return result
 
     def record_ai_trials(self, entry_id, day, agent, provider, mode, threshold, trials, fuel="regular",report_id=None):
         """Compatibility helper: record a single analyzer's first daily trial."""
@@ -506,24 +525,39 @@ class HistoryDatabase:
         with _LOCK:
             if self._closed:
                 return
+            # The primary key intentionally freezes the first trial for the
+            # day. Remember committed/ignored keys for this entry and day, so
+            # subsequent polls do not open SQLite merely to ignore duplicates.
+            if self._trial_day!=(entry_id,day):
+                self._trial_day=(entry_id,day)
+                self._trial_keys.clear()
+            pending={(fuel,h,agent):p for agent,trials in comparisons.items() for h,p in trials.items()
+                     if (fuel,h,agent) not in self._trial_keys}
+            if not pending:
+                return
             with self._connection() as con:
                 con.executemany("""INSERT OR IGNORE INTO ai_trials
                     (entry_id,day,horizon,agent,provider,mode,threshold,target,origin_price,baseline_change,candidate_change,applied_change,weight,fuel,report_id)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     ((entry_id,day,h,agent,provider,mode,threshold,p["target"],p["origin_price"],p["baseline_change"],
-                      p["candidate_change"],p["applied_change"],p["weight"],fuel,report_id)
-                     for agent,trials in comparisons.items() for h,p in trials.items()))
+                      p["candidate_change"],p["applied_change"],p["weight"],grade,report_id)
+                     for (grade,h,agent),p in pending.items()))
+            # Never cache a failed transaction; the next poll can retry it.
+            self._trial_keys.update(pending)
 
     def close(self):
         """Prevent an unloaded coordinator's in-flight poll from recreating data."""
         with _LOCK:
             self._closed=True
             self._saved=None
+            self._trial_keys.clear()
 
     def remove(self, entry_id, other_entries):
         """Delete one location; unlink owned files only after the last location."""
         with _LOCK:
             self._saved=None
+            self._trial_day=None
+            self._trial_keys.clear()
             if self.path.exists():
                 with self._connection() as con:
                     con.execute("PRAGMA secure_delete=ON")

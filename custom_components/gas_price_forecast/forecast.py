@@ -2,6 +2,7 @@
 from datetime import date, timedelta
 from statistics import mean
 from math import sin, cos, pi
+from functools import lru_cache
 
 from .const import HORIZONS
 from .learning import shift,cycle_profile,cycle_probability,cycle_delta,blend,choose_weights,reconcile_weights
@@ -24,6 +25,15 @@ def difference(series, day, lag, max_age=3):
 
 def clip(x, low, high):
     return max(low, min(high,x))
+
+@lru_cache(maxsize=2048)
+def _near_holiday(d):
+    # Calendar features capture recurring seasonal/holiday demand, not future prices.
+    holidays=[date(y,7,4) for y in (d.year-1,d.year,d.year+1)]+[date(y,12,25) for y in (d.year-1,d.year,d.year+1)]
+    for y in (d.year-1,d.year,d.year+1):
+        may=date(y,5,31);sept=date(y,9,1);nov=date(y,11,1)
+        holidays.extend([may-timedelta(days=may.weekday()),sept+timedelta(days=(-sept.weekday())%7),nov+timedelta(days=(3-nov.weekday())%7+21),date(y,1,1)])
+    return min(abs((d-h).days) for h in holidays)<=3
 
 def features(local, market, day, provider, profile=None):
     # Conservative availability lags prevent same-day/future observations entering training.
@@ -51,12 +61,8 @@ def features(local, market, day, provider, profile=None):
              current-r if current is not None and r is not None else None]
     extras=[regional_d,util_d,prod_d,demand_d,*spreads]
     d=date.fromisoformat(day)
-    # Calendar features capture recurring seasonal/holiday demand, not future prices.
-    holidays=[date(y,7,4) for y in (d.year-1,d.year,d.year+1)]+[date(y,12,25) for y in (d.year-1,d.year,d.year+1)]
-    for y in (d.year-1,d.year,d.year+1):
-        may=date(y,5,31);sept=date(y,9,1);nov=date(y,11,1)
-        holidays.extend([may-timedelta(days=may.weekday()),sept+timedelta(days=(-sept.weekday())%7),nov+timedelta(days=(3-nov.weekday())%7+21),date(y,1,1)])
-    holiday=min(abs((d-h).days) for h in holidays)<=3
+    # Calendar features are identical across locations, grades and refreshes.
+    holiday=_near_holiday(d)
     last_jump=next((n for n in range(21) if (difference(local,shift(day,-n),1,0) or 0)>=.08),None)
     cyc_prob=cycle_probability(profile,3)
     return [clip((v or 0)*5,-4,4) for v in retail]+[clip((v or 0)/10,-4,4) for v in oil_d]+[clip((v or 0)*5,-4,4) for v in wholesale]+[

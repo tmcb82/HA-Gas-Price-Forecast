@@ -190,6 +190,11 @@ class GasCoordinator(DataUpdateCoordinator):
             if not prices or day>now:
                 aaa_error="Selected area or valid observation missing"
             elif not self.cached or day>=self.cached["day"]:
+                # Report partial grade coverage without labeling a cached
+                # grade as newly published or inventing a missing quote.
+                missing=set(fuels)-prices.keys()
+                if missing:
+                    aaa_error="AAA current price missing for: "+", ".join(sorted(missing))
                 self.cached={"day":day,"prices":prices}
                 for fuel,values in prices.items():
                     series=self.history.setdefault(fuel,{})

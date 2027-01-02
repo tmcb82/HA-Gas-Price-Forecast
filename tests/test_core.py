@@ -380,6 +380,23 @@ class MissingValuePresentationTests(unittest.TestCase):
 
 
 class PerformanceRegressionTests(unittest.TestCase):
+    def test_finite_but_impossible_source_numbers_are_rejected(self):
+        from gas_price_forecast.sources import number
+        for value in ("1e308","-1e308","NaN","Infinity","-Infinity","1e13"):
+            self.assertIsNone(number(value))
+        self.assertEqual(number("-37.63"),-37.63)
+        self.assertEqual(number("1,234,567"),1234567.)
+
+    def test_holiday_cache_matches_previous_calendar_across_year_boundaries(self):
+        from gas_price_forecast.forecast import _near_holiday
+        for day,expected in (("2026-12-28",True),("2026-12-29",True),("2027-01-04",True),
+                             ("2027-01-05",False),("2027-07-04",True),("2027-11-25",True),
+                             ("2027-04-20",False)):
+            self.assertEqual(_near_holiday(date.fromisoformat(day)),expected)
+        before=_near_holiday.cache_info().hits
+        _near_holiday(date(2027,7,4))
+        self.assertEqual(_near_holiday.cache_info().hits,before+1)
+
     def test_malformed_aaa_publication_date_is_source_error(self):
         for invalid in ("2/30/26","13/1/2026","0/1/26"):
             with self.assertRaisesRegex(SourceError,"AAA publication date invalid"):
@@ -818,6 +835,20 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 c.data["forecasts"]["regular"]["7"]={"trend":"rising","date":"2027-01-07"}
                 self.assertEqual(change_date.native_value,date(2027,1,7))
                 self.assertEqual(change_date.device_class,"date")
+                # Recorder exclusion hooks leave live attributes and entity IDs intact.
+                c.data["ai_news"]={"status":"complete","analysis":{"events":[]}}
+                c.data["ai_news_by_fuel"]={"regular":c.data["ai_news"]}
+                c.config["ai_enabled"]=True
+                c.eia_test=None
+                status=next(e for e in entities if e._attr_unique_id=="entry_source_status")
+                forecast_entity=next(e for e in entities if e._attr_unique_id=="entry_regular_forecast_7")
+                self.assertEqual(status.extra_state_attributes["ai_news"],c.data["ai_news"])
+                self.assertEqual(status.extra_state_attributes["ai_news_by_fuel"],c.data["ai_news_by_fuel"])
+                self.assertEqual(forecast_entity.extra_state_attributes["ai_news"],c.data["ai_news"])
+                self.assertTrue({"ai_news","ai_news_by_fuel"}<=status._unrecorded_attributes)
+                self.assertTrue({"ai_news","forecasts"}<=forecast_entity._unrecorded_attributes)
+                self.assertNotIn("price",forecast_entity._unrecorded_attributes)
+                c.config["ai_enabled"]=False
                 c.config["fuels"]=["regular","midgrade","premium","diesel"]
                 c.data["prices"]={f:{"current":v} for f,v in (("regular",3),("midgrade",3.5),("premium",4),("diesel",4.5))}
                 c.data["recommendations"]={f:{"action":"Wait" if f=="diesel" else "Fill Up Now"} for f in c.config["fuels"]}

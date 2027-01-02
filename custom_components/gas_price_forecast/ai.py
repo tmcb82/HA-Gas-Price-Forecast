@@ -15,6 +15,7 @@ RESEARCH_LABELS=tuple(t.isoformat(timespec="minutes") for t in RESEARCH_TIMES)
 ANALYZER="tavily_local_v1"
 STRENGTH={"low":.02,"medium":.05,"high":.10}
 MAX_SIGNAL=.10
+MIN_COMPARISON_SIGNAL=.005
 _NOT_FETCHED=object()
 
 
@@ -62,7 +63,7 @@ def learn_weights(rows,threshold):
     """Select on older completed pairs and independently check the recent half."""
     result={}
     for h in HORIZONS:
-        trials=[r for r in rows if str(r["horizon"])==str(h) and abs(r["candidate_change"]-r["baseline_change"])>=.005]
+        trials=[r for r in rows if str(r["horizon"])==str(h) and abs(r["candidate_change"]-r["baseline_change"])>=MIN_COMPARISON_SIGNAL]
         trials.sort(key=lambda r:r["day"])
         stats={"samples":len(trials),"weight":0.0}
         result[str(h)]=stats
@@ -112,7 +113,7 @@ def compare_analyzers(local_rows,gemini_rows,threshold):
             if not right or any(left.get(k)!=right.get(k) for k in
                     ("report_id","target","origin_price","baseline_change","actual_change")):
                 continue
-            if max(abs(r["candidate_change"]-r["baseline_change"]) for r in (left,right))>=.005:
+            if max(abs(r["candidate_change"]-r["baseline_change"]) for r in (left,right))>=MIN_COMPARISON_SIGNAL:
                 pairs.append((left,right))
         pairs.sort(key=lambda pair:pair[0]["day"])
         stats={"samples":len(pairs),"winner":"local_rules","gemini_weight":0.0}
@@ -291,19 +292,29 @@ async def daily_assistance(hass,database,entry_id,config,baseline,observed,origi
             info["gemini_warning"]=gemini["error_detail"]
         if origin!=day or not baseline:
             return baseline,{**info,"status":"retail_data_not_current"}
-        rows=await db(database.ai_feedback,entry_id,day,observed,ANALYZER,config["provider"],mode,config["threshold"],fuel)
+        use_gemini=gemini.get("status") in ("complete","no_evidence")
+        key=learning_key(agent) if use_gemini else None
+        if use_gemini:
+            try:
+                feedback=await db(database.ai_feedback_many,entry_id,day,observed,(ANALYZER,key),
+                    config["provider"],mode,config["threshold"],fuel)
+                rows=feedback[ANALYZER]
+                gemini_rows=feedback[key]
+            except Exception as exc:
+                # A failed combined read must not disable viable local learning.
+                info.update(gemini_status="evaluation_failed",gemini_warning=type(exc).__name__)
+                use_gemini=False
+        if not use_gemini:
+            rows=await db(database.ai_feedback,entry_id,day,observed,ANALYZER,config["provider"],mode,config["threshold"],fuel)
         learned=learn_weights(rows,config["threshold"])
         info["learning"]=learned
-        use_gemini=gemini.get("status") in ("complete","no_evidence")
         if not use_gemini and analysis["status"]=="no_evidence":
             return baseline,{**info,"status":"no_evidence"}
         adjusted,local_trials=overlay(baseline,analysis,learned,origin,config["threshold"],fuel)
         comparisons={ANALYZER:local_trials}
         info["selected_analyzers"]={h:"local_rules" for h in baseline}
         if use_gemini:
-            key=learning_key(agent)
             try:
-                gemini_rows=await db(database.ai_feedback,entry_id,day,observed,key,config["provider"],mode,config["threshold"],fuel)
                 paired=compare_analyzers(rows,gemini_rows,config["threshold"])
                 independent=learn_weights(gemini_rows,config["threshold"])
                 info.update(gemini_learning=independent,paired_learning=paired,analysis_method="hybrid")
@@ -332,8 +343,16 @@ async def daily_assistance(hass,database,entry_id,config,baseline,observed,origi
                 use_gemini=False
                 info["selected_analyzers"]={h:"local_rules" for h in baseline}
         if analysis["day"]==day and (analysis["status"]=="complete" or use_gemini and gemini["status"]=="complete"):
-            await db(database.record_ai_comparisons,entry_id,day,config["provider"],mode,config["threshold"],
-                comparisons,fuel,analysis.get("report_id"))
+            # A report can be useful to gasoline but irrelevant to diesel,
+            # or expire before a particular horizon. Do not consume that
+            # fuel/horizon's first daily slot without a measurable candidate.
+            # Keep a zero-signal candidate on either side of a meaningful pair.
+            meaningful={h for trials in comparisons.values() for h,p in trials.items()
+                        if abs(p["candidate_change"]-p["baseline_change"])>=MIN_COMPARISON_SIGNAL}
+            if meaningful:
+                await db(database.record_ai_comparisons,entry_id,day,config["provider"],mode,config["threshold"],
+                    {agent:{h:p for h,p in trials.items() if h in meaningful}
+                     for agent,trials in comparisons.items()},fuel,analysis.get("report_id"))
         applied=any(p["ai_assistance"]["adjustment"] for p in adjusted.values())
         if not applied and analysis["status"]=="no_evidence" and (not use_gemini or gemini.get("status")!="complete"):
             return baseline,{**info,"status":"no_evidence"}

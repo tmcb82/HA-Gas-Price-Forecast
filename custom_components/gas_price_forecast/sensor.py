@@ -105,6 +105,10 @@ class HistoryAwareNumericMetadata:
 
 
 class ForecastSensor(HistoryAwareNumericMetadata,GasEntity,SensorEntity):
+    # Keep the full live attributes for templates/diagnostics. The integration's
+    # own archive stores news and learning; duplicating them in Recorder may
+    # exceed HA's attribute-size limit and displace the useful scalar history.
+    _unrecorded_attributes=frozenset({"ai_news","forecasts"})
     def __init__(self,c,kind,horizon=7,fuel="regular"):
         suffix={"trend":"price trend","change":"predicted price change","change_date":"next significant change date","confidence":"forecast confidence","forecast":"price forecast","price":f"{horizon}-day price forecast"}[kind]
         self.fuel=fuel
@@ -423,6 +427,7 @@ class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
 
 
 class SourceStatusSensor(GasEntity,SensorEntity):
+    _unrecorded_attributes=frozenset({"ai_news","ai_news_by_fuel"})
     _attr_device_class=SensorDeviceClass.ENUM
     _attr_options=list(SOURCE_STATUS_STATES)
     _attr_translation_key="source_status"

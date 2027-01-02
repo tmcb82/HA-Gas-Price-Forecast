@@ -226,6 +226,19 @@ class WindowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(con.execute("SELECT slot FROM ai_updates ORDER BY slot").fetchall(),[(0,),(1,),(2,)])
                 self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_trials").fetchone()[0],4)
 
+    async def test_irrelevant_or_expired_report_does_not_consume_learning_slot(self):
+        cfg={**CFG,"fuels":["regular","diesel"]}
+        morning=analysis_report(fuel_types=["gasoline"])
+        later=analysis_report(fuel_types=["diesel"])
+        with patch("gas_price_forecast.ai.research",new=AsyncMock(side_effect=[morning,later])) as ask:
+            await self.call(now(12),cfg,"diesel")
+            with sqlite3.connect(self.path) as con:
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM ai_trials").fetchone()[0],0)
+            await self.call(now(18),cfg,"diesel")
+            with sqlite3.connect(self.path) as con:
+                self.assertEqual(con.execute("SELECT fuel,candidate_change FROM ai_trials").fetchall(),[("diesel",.1)])
+            self.assertEqual(ask.await_count,2)
+
     async def test_missed_windows_only_latest_is_claimed(self):
         with patch("gas_price_forecast.ai.research",new=AsyncMock(return_value={"status":"no_evidence","events":[]})) as ask:
             for _ in range(3):

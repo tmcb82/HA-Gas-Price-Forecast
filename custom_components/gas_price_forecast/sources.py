@@ -15,7 +15,7 @@ AAA_URL = "https://gasprices.aaa.com/"
 EIA_URL = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx"
 EIA_API_URL = "https://api.eia.gov/v2/seriesid/"
 EIA_WPSR_URL = "https://ir.eia.gov/wpsr/psw02.2.csv"
-EIA_USER_AGENT = "GasPriceForecast/3.7.0 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
+EIA_USER_AGENT = "GasPriceForecast/3.7.1 (+https://github.com/tmcb82/HA-Gas-Price-Forecast/issues)"
 TE_URL = "https://api.tradingeconomics.com"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
@@ -28,7 +28,10 @@ class SourceError(Exception):
 def number(s):
     try:
         value = float(str(s).replace("$", "").replace(",", "").strip())
-        return value if math.isfinite(value) else None
+        # No supported retail, commodity, inventory or production series can
+        # realistically approach this magnitude. Guard downstream differences
+        # and squared validation errors against finite-number overflow.
+        return value if math.isfinite(value) and abs(value)<=1e12 else None
     except (ValueError, TypeError):
         return None
 

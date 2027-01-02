@@ -176,10 +176,14 @@ def parse_report(raw,articles,config,day):
         evidence=[]; publishers=set()
         for ref in refs:
             match=_bound_source(ref,articles,day)
-            if match and match[0]["publisher"] not in publishers:
+            if not match:
+                # An otherwise valid official citation must not rescue a
+                # fabricated or unsupported citation in the same event.
+                break
+            if match[0]["publisher"] not in publishers:
                 evidence.append(match)
                 publishers.add(match[0]["publisher"])
-        if not (publishers.intersection(PRIMARY) or len(publishers)>=2):
+        if not match or not (publishers.intersection(PRIMARY) or len(publishers)>=2):
             continue
         # Do not infer a gasoline or diesel impact unless the retrieved evidence
         # explicitly mentions that fuel or a physical crude supply event.
