@@ -1,4 +1,7 @@
 """Native configuration and options."""
+import asyncio
+from datetime import datetime, timezone
+import logging
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
@@ -7,6 +10,8 @@ from .const import DOMAIN, DEFAULTS, STATES, FUELS, selected_fuels
 from .sources import aaa, markets, SourceError
 from .news import valid_tavily_key
 from .gemini import discover_gemini_agents, selected_agent, NONE
+
+_LOGGER = logging.getLogger(__name__)
 
 def select(options,multiple=False):
     return selector.SelectSelector(selector.SelectSelectorConfig(options=[selector.SelectOptionDict(value=k,label=v) for k,v in options.items()],mode=selector.SelectSelectorMode.LIST if multiple else selector.SelectSelectorMode.DROPDOWN,multiple=multiple))
@@ -96,12 +101,115 @@ class GasPriceForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(config_entry):
         return GasOptionsFlow()
 
+def _display_size(value):
+    if value is None:
+        return "Unknown"
+    if value < 1024 * 1024:
+        return f"{value / 1024:,.1f} KiB"
+    return f"{value / (1024 * 1024):,.2f} MiB"
+
+
+def _repack_placeholders(result):
+    return {"before":_display_size(result.get("before_bytes")),
+            "after":_display_size(result.get("after_bytes")),
+            "reclaimed":_display_size(result.get("recovered_bytes")),
+            "estimate":_display_size(result.get("estimated_reclaimable_bytes")),
+            "required":_display_size(result.get("required_free_bytes")),
+            "available":_display_size(result.get("free_disk_bytes"))}
+
+
 class GasOptionsFlow(config_entries.OptionsFlow):
+    _repack_prepared=False
+    _repack_task=None
+    _progress_task=None
+
     async def async_step_init(self,user_input=None):
+        return self.async_show_menu(step_id="init",menu_options=["settings","repack"])
+
+    async def async_step_settings(self,user_input=None):
         errors={}
         if user_input is not None:
             errors=await validate_settings(self.hass,self.config_entry.data["state"],user_input)
             if not errors:
                 return self.async_create_entry(title="",data=user_input)
         values={**DEFAULTS,**self.config_entry.data,**self.config_entry.options,**(user_input or {})}
-        return self.async_show_form(step_id="init",data_schema=settings_schema(values,self.hass),errors=errors)
+        return self.async_show_form(step_id="settings",data_schema=settings_schema(values,self.hass),errors=errors)
+
+    def _coordinator(self):
+        return self.hass.data.get(DOMAIN,{}).get(self.config_entry.entry_id)
+
+    def _repack_summary(self,result):
+        status=result.get("status","failed")
+        if status not in ("completed","skipped","insufficient_space","busy","unavailable","recovery_pending",
+                          "recovered","recovery_required","cleanup_pending","failed"):
+            status="failed"
+        # This is a maintenance flow, not a settings update. An informational
+        # terminal message deliberately leaves entry options unchanged.
+        return self.async_abort(reason="repack_"+status,description_placeholders=_repack_placeholders(result))
+
+    async def async_step_repack(self,user_input=None):
+        self._repack_prepared=False
+        coordinator=self._coordinator()
+        if coordinator is None:
+            return self._repack_summary({"status":"unavailable"})
+        result=await self.hass.async_add_executor_job(coordinator.database.repack_estimate)
+        if result["status"]!="ready":
+            return self._repack_summary(result)
+        self._repack_prepared=True
+        # Native menu choices are actual Yes and No buttons. No custom frontend
+        # or dashboard card is required, and previewing never starts a write.
+        return self.async_show_menu(step_id="repack",menu_options=["repack_no","repack_yes"],
+            description_placeholders=_repack_placeholders(result))
+
+    async def async_step_repack_no(self,user_input=None):
+        self._repack_prepared=False
+        return self.async_abort(reason="repack_cancelled")
+
+    async def _async_run_repack(self,coordinator):
+        try:
+            result=await self.hass.async_add_executor_job(coordinator.database.repack)
+        except Exception as exc:
+            _LOGGER.error("Gas Price Forecast database maintenance failed: %s",type(exc).__name__)
+            result={"status":"failed"}
+        result={**result,"checked_at":datetime.now(timezone.utc).isoformat()}
+        # Every configured location uses the same file. Update the size and
+        # diagnostics directly, without extra AAA/Tavily/Gemini requests.
+        for current in tuple(self.hass.data.get(DOMAIN,{}).values()):
+            if current.database.path!=coordinator.database.path:
+                continue
+            current.last_repack_result=result
+            if current.data is not None and result.get("after_bytes") is not None:
+                current.data={**current.data,"storage_counts":{
+                    **current.data.get("storage_counts",{}),"database_size_bytes":result["after_bytes"]}}
+            current.async_update_listeners()
+        return result
+
+    async def _async_wait_repack(self):
+        # Closing the options dialog after confirming must not interrupt a
+        # running SQLite operation or prevent updating the diagnostic sensors.
+        return await asyncio.shield(self._repack_task)
+
+    async def async_step_repack_yes(self,user_input=None):
+        if self._repack_task is None:
+            if not self._repack_prepared:
+                return self.async_abort(reason="repack_cancelled")
+            coordinator=self._coordinator()
+            if coordinator is None:
+                return self._repack_summary({"status":"unavailable"})
+            self._repack_prepared=False
+            self._repack_task=self.hass.async_create_task(self._async_run_repack(coordinator))
+        if not self._repack_task.done():
+            if self._progress_task is None or self._progress_task.cancelled():
+                self._progress_task=self.hass.async_create_task(self._async_wait_repack())
+            return self.async_show_progress(step_id="repack_yes",progress_action="repacking",
+                progress_task=self._progress_task)
+        return self.async_show_progress_done(next_step_id="repack_result")
+
+    async def async_step_repack_result(self,user_input=None):
+        if self._repack_task is None:
+            return self.async_abort(reason="repack_cancelled")
+        if not self._repack_task.done():
+            return await self.async_step_repack_yes()
+        if self._repack_task.cancelled():
+            return self._repack_summary({"status":"failed"})
+        return self._repack_summary(self._repack_task.result())

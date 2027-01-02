@@ -35,6 +35,7 @@ class GasCoordinator(DataUpdateCoordinator):
         self.cached=None
         self.market_error=None
         self.storage_error=None
+        self.last_repack_result=None
         self.last_successful_ai_update=None
         self._ai_lock=asyncio.Lock()
         self._manual_ai_task=None

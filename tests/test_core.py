@@ -951,6 +951,9 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(db_size.native_value)
                 c.data["storage_counts"]={"database_size_bytes":524288}
                 self.assertEqual(db_size.native_value,524288)
+                self.assertEqual(db_size.extra_state_attributes,{"last_repack":None})
+                c.last_repack_result={"status":"completed","before_bytes":1048576,"after_bytes":524288,"recovered_bytes":524288}
+                self.assertEqual(db_size.extra_state_attributes["last_repack"]["recovered_bytes"],524288)
                 ai_status=by_key["ai_assisted_predictions"]
                 age=by_key["last_successful_ai_assisted_update"]
                 self.assertEqual(ai_status._attr_name,"AI-Assisted Predictions")

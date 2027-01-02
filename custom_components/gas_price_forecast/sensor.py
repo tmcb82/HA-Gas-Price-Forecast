@@ -308,6 +308,10 @@ class DatabaseSizeSensor(GasEntity,SensorEntity):
     def native_value(self):
         return self.data.get("storage_counts",{}).get("database_size_bytes")
 
+    @property
+    def extra_state_attributes(self):
+        return {"last_repack":getattr(self.coordinator,"last_repack_result",None)}
+
 
 def ai_predictions_enabled(config):
     return bool(config.get("forecast") and config.get("ai_enabled"))

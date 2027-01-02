@@ -69,6 +69,13 @@
   "options": {
     "step": {
       "init": {
+        "title": "Gas Price Forecast",
+        "menu_options": {
+          "settings": "Configure settings",
+          "repack": "Repack Database"
+        }
+      },
+      "settings": {
         "title": "Gas Price Forecast settings",
         "data": {
           "forecast": "Enable forecasts",
@@ -103,6 +110,14 @@
           "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history.",
           "gemini_agent": "Choose a Google Gemini AI Task (preferred) or Conversation agent configured with gemini-3.5-flash-lite. Disable Google Search and all control/external tools. Gemini uses only Tavily evidence; a model quota or API failure falls back to local analysis. Leave Disabled to use Tavily alone."
         }
+      },
+      "repack": {
+        "title": "Are you sure you want to repack?",
+        "description": "This will optimize the shared Gas Price Forecast database for all locations. Current size: {before}. Estimated reclaimable whole-page space: {estimate}. Available disk space: {available}; required: {required}. A temporary backup will be verified before repacking, and all data will be checked afterwards. No historical data will be deleted. Continue?",
+        "menu_options": {
+          "repack_no": "No",
+          "repack_yes": "Yes"
+        }
       }
     },
     "error": {
@@ -113,6 +128,22 @@
       "fuel_required": "Select at least one fuel grade.",
       "tavily_key_required": "Enter a valid Tavily API key to enable news analysis.",
       "gemini_agent_required": "Configure a Gemini 3.5 Flash-Lite AI Task or Conversation agent with Google Search and control/external tools disabled, or select Disabled."
+    },
+    "progress": {
+      "repacking": "Creating a verified backup, repacking and checking the database. Please wait."
+    },
+    "abort": {
+      "repack_completed": "Database repack completed successfully. Before: {before}. After: {after}. Space recovered: {reclaimed}. The verified temporary backup was removed.",
+      "repack_cancelled": "Database repack cancelled. No changes were made.",
+      "repack_skipped": "Repack skipped. Current size: {before}. Estimated reclaimable space: {estimate}. At least 256 KiB and 5% unused whole pages are required to justify maintenance.",
+      "repack_insufficient_space": "Repack skipped: insufficient free disk space. Required: {required}. Available: {available}. The database was not changed.",
+      "repack_busy": "Database maintenance is already running. Please wait until it finishes.",
+      "repack_unavailable": "The database is unavailable or the integration is not loaded. No maintenance was started.",
+      "repack_recovery_pending": "A previous repack was interrupted. An archive access will attempt safe recovery before further writes; a differing or unreadable database requires attention. The backup is retained.",
+      "repack_recovered": "Repack failed. The original archived data has been verified or recovered, and the backup has been retained. Current size: {after}.",
+      "repack_recovery_required": "Repack verification or recovery failed. The verified backup was retained; archive writes may be paused to protect data. Check the integration logs. Do not delete the backup.",
+      "repack_cleanup_pending": "The repacked database passed validation, but temporary backup cleanup failed. Current size: {after}. The backup may remain; check the integration logs.",
+      "repack_failed": "Database maintenance could not complete. Check the integration logs. The operation did not complete a verified repack."
     }
   },
   "entity": {

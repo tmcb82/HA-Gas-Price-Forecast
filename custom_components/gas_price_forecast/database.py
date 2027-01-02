@@ -10,6 +10,7 @@ from threading import RLock
 
 from .engine import fuel_storage
 from .const import FUELS
+from . import maintenance
 
 DATABASE_DIRECTORY = "gas_price_forecast"
 DATABASE_FILENAME = "gas_price_forecast.db"
@@ -261,6 +262,8 @@ class HistoryDatabase:
 
     @contextmanager
     def _connection(self):
+        # The recovery guard runs before any connection is allowed to write.
+        maintenance.recover_interrupted(self.path)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Create new history files with owner-only permissions. Preserve the
         # permissions of existing files (which may be managed by the host).
@@ -451,6 +454,29 @@ class HistoryDatabase:
                 # A size diagnostic must not cause an otherwise successful poll to fail.
                 return None
 
+    def repack_estimate(self):
+        """Read-only preview, including the actual SQLite free-page count."""
+        if maintenance.REPACK_LOCK.locked():
+            return {"status":"busy"}
+        with _LOCK:
+            if self._closed:
+                return {"status":"unavailable"}
+            return maintenance.estimate(self.path)
+
+    def repack(self):
+        """Maintenance is serialized across every configured location."""
+        if not maintenance.REPACK_LOCK.acquire(blocking=False):
+            return {"status":"busy"}
+        try:
+            with _LOCK:
+                if self._closed:
+                    return {"status":"unavailable"}
+                result=maintenance.repack(self.path)
+                backups=maintenance.backup_bytes(self.path)
+                return {**result,"backup_bytes":backups,"backup_retained":bool(backups)}
+        finally:
+            maintenance.REPACK_LOCK.release()
+
     def latest_ai(self, entry_id, day):
         with _LOCK:
             if self._closed:
@@ -563,12 +589,21 @@ class HistoryDatabase:
                     con.execute("PRAGMA secure_delete=ON")
                     con.execute("DELETE FROM locations WHERE entry_id=?",(entry_id,))
                     remaining=con.execute("SELECT COUNT(*) FROM locations").fetchone()[0]
+                # A retained maintenance snapshot may contain the deleted
+                # location. Do not keep a duplicate after an explicit removal.
+                retained=Path(str(self.path)+maintenance.RETAINED_SUFFIX)
+                if retained.exists() or retained.is_symlink():
+                    maintenance.remove_copy(retained)
                 if remaining or other_entries:
                     return
             elif other_entries:
                 return
             for suffix in ("","-journal","-wal","-shm"):
                 Path(str(self.path)+suffix).unlink(missing_ok=True)
+            for suffix in maintenance.MAINTENANCE_SUFFIXES:
+                copy=Path(str(self.path)+suffix)
+                if copy.exists() or copy.is_symlink():
+                    maintenance.remove_copy(copy)
             try:
                 self.path.parent.rmdir()
             except OSError:

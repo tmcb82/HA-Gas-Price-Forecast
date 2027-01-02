@@ -207,6 +207,18 @@ Historical data survives ordinary restarts, reloads and HACS updates. The SQLite
 
 **Removing a location:** Deleting a configured integration entry removes its saved records. Removing the last location also deletes the integration's database and associated files. Remove entries through Home Assistant before uninstalling the code through HACS. Home Assistant Recorder history and existing backups are not purged.
 
+### Database maintenance
+
+Open **Settings → Devices & services → Gas Price Forecast → Configure → Repack Database**. The Configure menu also contains **Configure settings** for the existing integration settings. Repacking is a manual maintenance action, not a scheduled task or dashboard card.
+
+- A read-only preview shows the current database size, how much space SQLite identifies as unused whole pages, available disk space and the space required for maintenance. It skips automatically unless both 256 KiB and 5% of database pages can be reclaimed. The estimate is not a guaranteed final size; retained history cannot be compressed away.
+- When maintenance is worthwhile, Home Assistant displays **Are you sure you want to repack?** with separate **No** and **Yes** choices. **No** makes no changes. The free-page estimate and free disk space are checked again after confirmation.
+- The operation runs in Home Assistant's executor under the shared archive lock. It checks for enough temporary space to keep a full backup and allow SQLite's temporary repacking files, creates a private verified SQLite snapshot, runs `VACUUM`, and reopens the database. Full integrity and foreign-key checks plus a comparison of the schema and every stored record must pass before the temporary backup is removed. The operation does not purge historical data or change forecast models.
+- The **Database size** sensor updates on completion for all loaded locations. Its `last_repack` attribute reports the operation status, timestamp, original size, resulting size, recovered bytes when known and retained backup size. These result attributes are live diagnostics for the current integration session.
+- If repacking fails, the integration verifies the original or attempts to restore it from the verified snapshot. A backup is retained after a failure or interrupted run. On the next database access, a pending verified snapshot is checked before new writes; a missing or corrupt archive can be restored when safe. A structurally valid archive with different contents after an interruption is not overwritten, because it may contain newer data. If recovery cannot safely finish, the backup is retained and a warning is reported; do not delete it. A successful subsequent repack clears retained maintenance snapshots. Removing a location also removes any retained temporary snapshot containing that location, after the archived location has been deleted.
+
+The database is managed exclusively by the integration. Do not edit it with external SQLite tools while maintenance is running. Repacking can temporarily delay history writes and use significant disk I/O, so it is best reserved for substantial unused space, such as after removing a location. It does not improve prediction accuracy. The integration's database maintenance does not affect Home Assistant Recorder.
+
 ### Use with automations
 
 Create a Home Assistant automation that triggers when **Expected Change** becomes Increase or Decrease. You can send a notification, check the expected increase amount or use the forecast's `provisional` attribute as a template condition. No notifications are sent automatically unless you configure an automation.
