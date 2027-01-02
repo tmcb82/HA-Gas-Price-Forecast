@@ -70,11 +70,8 @@ Add another integration instance to monitor a different location. Change an exis
 | Use additional market indicators | On | Include available regional retail prices, refinery activity, production and national demand indicators. |
 | Minimum significant price change | $0.05/gal | Threshold used to identify a meaningful price change; adjustable from $0.01 to $0.50/gal. |
 | Refresh interval | 6 hours | Adjustable from 3 to 24 hours. Missing or stale core market data is retried hourly. |
-| Enable AI-assisted predictions | Off | Supplement forecasts with daily news analysis using a compatible existing AI agent. |
-| AI news search method | Tavily search (recommended) | Retrieve recent articles with Tavily, or explicitly opt into the AI provider's own web search. |
-| Tavily API key | Blank | Required for Tavily news search; register for a free key. |
-| AI news analysis agent | None | Select an eligible AI Task or conversation agent configured for the chosen search method. |
-| Daily AI analysis time | 12:30 PM Eastern | Configurable research time, with daylight saving time handled automatically. |
+| Enable AI-assisted predictions | Off | Supplement forecasts with Tavily-powered news retrieval and built-in analysis three times per day. |
+| Tavily API key | Blank | Required for optional news analysis; register for a free key. |
 
 Register for a free [EIA API key](https://www.eia.gov/opendata/register.php) or [FRED API key](https://fredaccount.stlouisfed.org/apikeys), if needed. API keys are entered through the Home Assistant interface. Never share credentials in GitHub issues or diagnostic logs.
 
@@ -104,7 +101,7 @@ The first forecasts may be provisional while local history is being collected. M
 - **Expected changes:** Detect projected increases or decreases, estimate their size and identify the earliest significant modeled change.
 - **Refueling guidance:** Receive a recommended action, estimated days until an increase and expected increase amount.
 - **Adaptive learning:** Compare previous forecasts with actual observed prices and improve model selection as evidence accumulates.
-- **AI-assisted research:** Optionally retrieve timely energy-market news with Tavily and evaluate it through an eligible OpenAI, Google Gemini or Anthropic Claude agent.
+- **AI-assisted research:** Optionally retrieve timely energy-market news with Tavily three times daily and evaluate it locally using built-in, conservative market-event rules.
 - **Market-source fallbacks:** Continue with provisional forecasts from available market or local retail data when a core market source is unavailable.
 - **Independent history:** Archive daily fuel-grade observations and forecast learning data in a dedicated SQLite database outside Home Assistant Recorder.
 - **Native Home Assistant entities:** Use sensor states and attributes in dashboards, automations and notifications, without a dedicated card.
@@ -136,9 +133,9 @@ The first forecasts may be provisional while local history is being collected. M
 | Data source status | Market connectivity, source errors, observation dates, forecast mode and additional market indicators. |
 | Database size | Total shared SQLite database size, including associated SQLite files. |
 | AI-Assisted Predictions | Diagnostic status: Enabled or Disabled, based on the forecast and AI settings. |
-| AI Source | Selected AI provider: Google Gemini, Anthropic Claude or OpenAI ChatGPT; None when AI assistance is disabled. If the selected agent cannot be identified, the state is Unknown. |
+| AI Source | Tavily when AI assistance is enabled; None when disabled. |
 | Last Successful AI-Assisted Update | Time since the last successful AI research report, displayed in seconds, minutes, hours or days. The actual UTC completion timestamp is available as an attribute. |
-| Request AI-Assisted Update | Diagnostic button that immediately requests fresh AI market news using the configured agent, including after a failed daily attempt. Unavailable when AI assistance is disabled. |
+| Request AI-Assisted Update | Diagnostic button that immediately requests fresh Tavily market news and runs local analysis, including after a failed scheduled attempt. Unavailable when AI assistance is disabled. |
 | Test EIA connection | Diagnostic button that tests the configured EIA API connection from Home Assistant. |
 
 Each selected grade gets its own retail price sensor and the same 13 forecasting and recommendation sensors when forecasting is enabled. Existing regular-grade entity names and IDs are unchanged; additional grades use Mid-Grade, Premium or Diesel prefixes (for example, Premium Expected Change or Diesel Recommended Action). Crude oil, diagnostics and the appropriate wholesale and inventory sensors are shared, rather than duplicated for every grade. With forecasting disabled, only selected retail price sensors, Database size and the three AI diagnostic sensors are created; existing disabled forecast entity registry IDs are retained for when forecasting is re-enabled. The wholesale and inventory sensors depend on the selected grades and their corresponding settings. Additional model details, validation results, forecast intervals, AI results and supporting data appear as attributes rather than separate entities.
@@ -147,32 +144,31 @@ Refueling recommendations of Fill Up Now or Wait require a validated forecast wi
 
 ### Optional AI-assisted predictions
 
-AI assistance is disabled by default. It supplements, but does not replace, the local statistical model by researching recent events such as refinery outages, crude oil supply disruptions, severe weather and unusual gasoline or diesel demand.
+AI assistance is disabled by default. When enabled, Tavily is the only news provider; it retrieves recent energy-market reports, and Gas Price Forecast analyzes the screened excerpts locally. No separate AI agent, model API key or AI subscription is required.
 
-Supported Home Assistant providers:
+**Automatic research schedule (U.S. Eastern Time)**
 
-- [OpenAI](https://www.home-assistant.io/integrations/openai_conversation/)
-- [Google Gemini](https://www.home-assistant.io/integrations/google_generative_ai_conversation/)
-- [Anthropic Claude](https://www.home-assistant.io/integrations/anthropic/)
+| Time | Purpose |
+| --- | --- |
+| 6:30 AM | Capture overnight global supply developments, regional outages and early-morning demand news. |
+| 12:30 PM | Capture morning developments, including the main [EIA weekly petroleum release](https://www.eia.gov/petroleum/supply/weekly/schedule.php). |
+| 5:30 PM | Capture afternoon trading and market developments, after the main U.S. energy futures settlement window. |
 
-**Default method: Tavily search + AI analysis**
-
-Tavily retrieves recent market news, then the selected AI agent evaluates the supplied article excerpts. This avoids reliance on the AI provider's own search-grounding allowance. The integration makes up to three basic searches and one AI request per daily analysis, shared by all selected fuel grades. A month of daily updates for one location uses approximately 90 Tavily credits (up to 93 in a 31-day month), within Tavily's [1,000 free monthly credits](https://docs.tavily.com/sdk/python/quick-start) if no other usage consumes the allowance. Manual requests and additional locations use more credits. AI model usage is separate and remains subject to the selected provider's quotas and fees.
+The schedule runs every day, including weekends, and automatically follows Eastern daylight saving time. These are practical news-coverage windows, not statistically proven optimal times for every fuel or metro.
 
 To enable it:
 
 1. Obtain a free API key from [Tavily](https://app.tavily.com/).
-2. Configure a supported Home Assistant AI Task that supports data generation, or a conversation agent. **Disable its built-in web search, external tools and Home Assistant control tools.** For Gemini, uncheck **Enable Google Search tool** and set Home Assistant control to **No control**; disable recommended settings if needed to access these options.
-3. Open Gas Price Forecast's **Configure** options. Enable AI-assisted predictions and leave **AI news search method** set to **Tavily search (recommended)**.
-4. Enter the Tavily API key, select your analysis agent, and choose a daily analysis time. Save and press **Request AI-Assisted Update** on the integration's device page to try it immediately.
+2. Open Gas Price Forecast's **Configure** options and enable AI-assisted predictions.
+3. Enter the Tavily API key and save. Press **Request AI-Assisted Update** on the device page to retrieve news immediately.
 
-A standalone AI website or subscription is not enough; a compatible Home Assistant agent must be configured. No separate AI model API key is entered in Gas Price Forecast. If you already enabled AI assistance in an earlier version, configure the Tavily key and disable the agent's search tool, or deliberately select **AI provider web search** and leave its search tool enabled. The integration never automatically switches to provider web search or retries a failed search, avoiding unexpected grounding charges. A missing key, search denial, timeout or quota exhaustion leaves the normal forecast active.
+Each scheduled update makes up to three basic Tavily searches, shared by all fuel grades. That is up to nine credits per day, approximately 270 per 30-day month (279 in a 31-day month) for one configured location, within Tavily's [1,000 free monthly credits](https://docs.tavily.com/sdk/python/quick-start) if other usage does not consume the allowance. Additional locations and manual updates use additional credits. No paid AI model calls or provider-native search calls are made.
 
-The default analysis time is **12:30 PM Eastern**. Automatic research is limited to one claimed attempt per configured location per Eastern calendar day, including failed or interrupted requests, to avoid duplicate charges. Press **Request AI-Assisted Update** in the device diagnostics to request fresh news immediately. The first manual request of the day satisfies the daily claim; additional manual requests are explicit overrides that may incur extra provider charges. Manual and automatic requests cannot overlap. Each extra attempt is archived separately, and the first learning trial for each fuel and horizon remains unchanged. If a scheduled time is missed, the integration can catch up on the next refresh that day. The last successful AI update is restored from SQLite after restarts and retained across unsuccessful attempts or disabling AI. A valid search with no qualifying news counts as successful. While AI assistance is disabled, the elapsed sensor displays Disabled regardless of saved history. While enabled, it displays Collecting data until the first successful result, then the time since the most recent success. Its display updates locally without additional AI or market requests.
+The integration persists a separate claim for each of the three daily research windows, including failed or interrupted attempts. A restart or reload cannot repeat a claimed scheduled window; after downtime the next refresh catches up only the latest elapsed window, not every missed window. Manual requests cannot overlap automatic requests. A manual update satisfies an unclaimed elapsed window, or is archived as an extra request without canceling later scheduled windows. The last successful update is restored from SQLite after restarts and retained across unsuccessful attempts or disabling AI. A successful search with no qualifying news counts as a successful update. The elapsed-time sensor displays Disabled when AI assistance is off, Collecting data before the first successful result, and thereafter the time since the most recent success. Its display updates locally without network requests.
 
-AI research is shared across the selected fuels, with events screened for gasoline or diesel relevance. Tavily and provider-native search comparisons are learned separately; existing historical data is retained. AI news signals initially run in comparison-only mode. Each fuel and forecast horizon needs at least 12 meaningful paired outcomes, with consistent improvement of at least 5% in mean absolute error across training and validation comparisons and no reduction in directional accuracy, before AI can influence the published forecast. The applied adjustment is limited to $0.05/gal. Adjusted forecasts remain provisional until separately calibrated.
+Tavily receives market-search queries containing selected fuel products, metro, state and petroleum region. Search is restricted to approved official and reputable news publishers; at most 15 unique recent dated excerpts are screened per update. Built-in rules match explicit completed or ongoing supply disruptions, restarts, shortages and unusual demand events with relevant fuel products and geography. Ordinary commodity price movements, routine inventory reports, speculative news, ambiguous or unrelated reports are not treated as additional signals. Each accepted event must have an official source or two independent reputable publishers with corroborating wording. The integration deduplicates articles, limits repeated event categories, reduces the signal's duration as evidence ages, and uses the retrieved original URLs and estimated publication/update dates. Neither full articles nor rule interpretations are independently verified.
 
-Tavily receives market-search queries containing the selected fuel products, metro, state and petroleum region. The AI receives the location, date, fuel products and screened excerpts, not API credentials. Search is restricted to approved official and news publishers, with at most 15 unique dated results. In Tavily mode, every accepted citation must match a retrieved article, and the report uses Tavily's estimated publication/update date. Excerpts and dates can be inaccurate; the full articles and the AI's interpretation are not independently verified. If no qualifying articles are found, no AI model request is made. Provider-native search is screened by publisher and reported date but does not independently retrieve citations. Failed or unsuitable reports fall back to the statistical forecast. All configured agents must have Home Assistant control tools disabled.
+Tavily-powered news analysis is **rule-based, not a generative AI forecast**. It initially runs in comparison-only mode. Each fuel and forecast horizon needs at least 12 meaningful paired outcomes, with consistent improvement of at least 5% in mean absolute error across training and validation comparisons and no reduction in directional accuracy, before news signals can influence the published forecast. The applied adjustment is limited to $0.05/gal. Adjusted forecasts remain provisional until separately calibrated. Three research windows may update the candidate signal throughout the day, but only the first comparable daily trial per fuel and horizon is counted toward learning, avoiding correlated duplicate outcomes. Prior statistical history and prior news-learning records are retained; the new local news analyzer learns its own weights. Missing credentials, failed searches or insufficient evidence leave the normal forecast active.
 
 ### Historical data and learning
 
@@ -224,11 +220,9 @@ Start with the **Data source status** sensor under **Developer Tools → States*
 | Trading Economics data unavailable | Verify the API credentials and that the subscription includes historical commodity data. An unavailable crude oil history does not suppress an independently available gasoline history. Rate-limited requests are deferred until the next refresh. |
 | Collecting data | Leave the integration installed so it can accumulate real daily price observations and completed forecast outcomes. |
 | Unknown forecast value | The value cannot be determined for a reason other than insufficient history, or no applicable event is predicted. Check the forecast attributes. |
-| AI agent is not listed or not eligible | Verify the supported AI Task or conversation entity has no Home Assistant control tools configured and supports the required service. Disable built-in search and external tools for Tavily; enable built-in search only for the optional provider web search method. |
-| Tavily news search not configured or fails | Enter the Tavily API key in Configure. Check the key, network access and your Tavily credit balance. Under Data source status, check the AI news error detail and the configured search method. The statistical forecast remains active. |
-| AI provider quota exceeded (HTTP 429) | Tavily replaces paid search grounding, not AI model requests. Disable the agent's own search in Tavily mode. Check the model's free-tier request quota, reset time and billing configuration; switch to another eligible agent if needed. |
-| AI news reports an invalid AI response | Check `ai_news` / `ai_news_by_fuel` for the sanitized error detail. The AI agent may have returned empty text, an incomplete report, no evidence-analysis or live-search confirmation, or an error from the provider. Conversation agents use a compact text-record format; AI Tasks use JSON. Both are screened for the same evidence. The normal forecast remains active; use **Request AI-Assisted Update** to retry now, or wait for the next scheduled attempt. No extra AI request is made on reload. |
-| Gemini Conversation agent returns empty speech | In the Google Gemini conversation agent configuration, disable recommended model settings if necessary, confirm Google Search is disabled for Tavily (enabled only for provider web search) and all Home Assistant control tools are disabled, and increase **Maximum tokens to return in response** (for example, try 8192 if supported by your model). Then press **Request AI-Assisted Update**. See the [Home Assistant Gemini documentation](https://www.home-assistant.io/integrations/google_generative_ai_conversation/#google-search). |
+| Tavily news search not configured or fails | Enter the Tavily API key in Configure. Check the key, network access and your Tavily credit balance. Under Data source status, check the AI news error detail. The statistical forecast remains active. |
+| Tavily quota or rate limit exceeded | Check your Tavily monthly credit balance and the number of configured locations/manual updates. A failed request does not automatically retry in the same scheduled window. The next research window or a manual update can try again. |
+| AI news reports no qualifying evidence | No sufficiently recent, relevant or corroborated physical fuel-market event was recognized. This is a successful research update, not an API error; the statistical forecast remains active. |
 | AI does not change the forecast yet | This is expected during comparison-only learning or when the evidence fails validation. The integration continues using the statistical forecast. |
 | Database size is increasing | This is expected as the integration retains historical observations and learning records independently of Recorder. |
 
@@ -254,7 +248,7 @@ Download updates through HACS and restart Home Assistant. **Do not remove an exi
 | [U.S. Energy Information Administration (EIA)](https://www.eia.gov/) | WTI crude oil spot prices, New York Harbor regular gasoline and ultra-low-sulfur diesel spot prices, regional gasoline and distillate inventories, refinery utilization, gasoline production and national gasoline product supplied. | Default provider; free public data and an optional registered API key. |
 | [Federal Reserve Economic Data (FRED)](https://fred.stlouisfed.org/) | EIA crude oil, gasoline and diesel spot-price series, plus regional regular gasoline retail prices. | Free registered API key for the selected FRED provider; supported public CSV fallbacks. |
 | [Trading Economics](https://tradingeconomics.com/commodity/crude-oil) | Historical crude oil and optional gasoline commodity benchmarks. Diesel wholesale and distillate inventory data continue to use EIA/FRED as applicable. | Optional alternative provider; valid API subscription required. |
-| [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search) | Recent official and reputable news excerpts for AI-assisted market analysis. | Default AI news retrieval method when optional AI assistance is enabled; free registered key available. |
+| [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search) | Recent official and reputable news excerpts for AI-assisted market analysis. | Only news retrieval provider when optional AI assistance is enabled; free registered key available. |
 
 Reference series and endpoints:
 
@@ -269,7 +263,7 @@ Reference series and endpoints:
 
 Regional data uses EIA Petroleum Administration for Defense Districts (PADDs), rather than individual metropolitan areas. National gasoline product supplied serves as a demand proxy. EIA and FRED spot-price observations, including diesel, may serve as fallbacks for one another, but Trading Economics benchmarks are not automatically substituted for EIA spot prices. AAA and market data follow their own publication schedules, so more frequent polling does not necessarily provide newer data.
 
-Source connections use HTTPS, an explicit approved-source hostname list, bounded response sizes and restricted redirects. Authentication and rate-limit denials defer further EIA API requests for the current poll. Trading Economics commodity identifiers and structured AI reports are validated before use. Credential-bearing API requests are limited to the corresponding authorized API hosts and do not follow redirects. API credentials are stored by Home Assistant's config-entry system, not in the integration's historical database or sensor attributes. New SQLite history files and their containing directory are created with owner-only permissions where supported; existing file permissions are preserved. Protect your Home Assistant configuration and backups accordingly.
+Source connections use HTTPS, an explicit approved-source hostname list, bounded response sizes and restricted redirects. Authentication and rate-limit denials defer further EIA API requests for the current poll. Trading Economics commodity identifiers and retrieved news metadata are validated before use. Credential-bearing API requests are limited to the corresponding authorized API hosts and do not follow redirects. API credentials are stored by Home Assistant's config-entry system, not in the integration's historical database or sensor attributes. New SQLite history files and their containing directory are created with owner-only permissions where supported; existing file permissions are preserved. Protect your Home Assistant configuration and backups accordingly.
 
 ## MIT License
 

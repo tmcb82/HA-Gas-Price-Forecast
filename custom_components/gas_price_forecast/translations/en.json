@@ -31,10 +31,7 @@
           "eia_route": "EIA API request format",
           "advanced_market": "Use additional market indicators",
           "ai_enabled": "Enable AI-assisted predictions",
-          "ai_search_method": "AI news search method",
           "tavily_api_key": "Tavily API key",
-          "ai_agent": "AI news analysis agent",
-          "ai_time": "Daily AI analysis time (Eastern Time)",
           "fuels": "Fuel grades"
         },
         "data_description": {
@@ -48,11 +45,8 @@
           "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
           "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button.",
           "advanced_market": "Use applicable supplemental market indicators. Diesel uses refinery utilization, not gasoline-specific production, demand or retail benchmarks.",
-          "ai_enabled": "Optional daily analysis of recent energy news. Tavily search is the default; provider usage may incur charges. Forecasts begin in comparison-only mode.",
-          "ai_search_method": "Tavily retrieves and screens recent news for the AI to analyze. Provider web search is optional and may incur search charges. No automatic fallback.",
-          "tavily_api_key": "Get a free key at app.tavily.com and paste it here. Required when Tavily search and AI-assisted predictions are enabled.",
-          "ai_agent": "Choose a supported OpenAI, Gemini or Claude AI Task or conversation agent without Home Assistant control tools. For Tavily, disable its built-in web search and other external tools; for provider search, enable web search.",
-          "ai_time": "Default 12:30 PM Eastern. Runs once daily; catches up after a missed time if Home Assistant is running again.",
+          "ai_enabled": "Use Tavily news with built-in local analysis at 6:30 AM, 12:30 PM and 5:30 PM Eastern. No separate AI agent required. Forecasts begin in comparison-only mode.",
+          "tavily_api_key": "Get a free key at app.tavily.com and paste it here. Required only when AI-assisted predictions and forecasting are enabled.",
           "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history."
         }
       }
@@ -62,12 +56,8 @@
       "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
       "api_key_required": "A Trading Economics API key is required.",
       "fred_key_required": "A FRED API key is required.",
-      "ai_agent_required": "Configure and select a supported web-search-enabled AI agent without device-control tools, or disable AI assistance.",
-      "ai_invalid_time": "Enter a valid Eastern Time.",
       "fuel_required": "Select at least one fuel grade.",
-      "tavily_key_required": "Enter a valid Tavily API key for the default news search method.",
-      "ai_analyzer_required": "Choose an AI agent with its web search, external tools and Home Assistant control tools disabled for Tavily analysis.",
-      "ai_invalid_search_method": "Select a supported AI news search method."
+      "tavily_key_required": "Enter a valid Tavily API key to enable news analysis."
     },
     "abort": {
       "already_configured": "This location is already configured."
@@ -90,10 +80,7 @@
           "eia_route": "EIA API request format",
           "advanced_market": "Use additional market indicators",
           "ai_enabled": "Enable AI-assisted predictions",
-          "ai_search_method": "AI news search method",
           "tavily_api_key": "Tavily API key",
-          "ai_agent": "AI news analysis agent",
-          "ai_time": "Daily AI analysis time (Eastern Time)",
           "fuels": "Fuel grades"
         },
         "data_description": {
@@ -107,11 +94,8 @@
           "fred_api_key": "Required for FRED. If entered with EIA selected, automatically used when EIA spot prices fail. Request a key at https://fredaccount.stlouisfed.org/apikeys.",
           "eia_route": "Use the official v2 data route or the documented legacy series-ID adapter. Test the selected format with the Test EIA connection button.",
           "advanced_market": "Use applicable supplemental market indicators. Diesel uses refinery utilization, not gasoline-specific production, demand or retail benchmarks.",
-          "ai_enabled": "Optional daily analysis of recent energy news. Tavily search is the default; provider usage may incur charges. Forecasts begin in comparison-only mode.",
-          "ai_search_method": "Tavily retrieves and screens recent news for the AI to analyze. Provider web search is optional and may incur search charges. No automatic fallback.",
-          "tavily_api_key": "Get a free key at app.tavily.com and paste it here. Required when Tavily search and AI-assisted predictions are enabled.",
-          "ai_agent": "Choose a supported OpenAI, Gemini or Claude AI Task or conversation agent without Home Assistant control tools. For Tavily, disable its built-in web search and other external tools; for provider search, enable web search.",
-          "ai_time": "Default 12:30 PM Eastern. Runs once daily; catches up after a missed time if Home Assistant is running again.",
+          "ai_enabled": "Use Tavily news with built-in local analysis at 6:30 AM, 12:30 PM and 5:30 PM Eastern. No separate AI agent required. Forecasts begin in comparison-only mode.",
+          "tavily_api_key": "Get a free key at app.tavily.com and paste it here. Required only when AI-assisted predictions and forecasting are enabled.",
           "fuels": "Select one or more grades. Each selected fuel has its own retail price, forecasts and learning history."
         }
       }
@@ -121,12 +105,8 @@
       "market_connection": "Unable to retrieve Trading Economics history. Check the API key and subscription.",
       "api_key_required": "A Trading Economics API key is required.",
       "fred_key_required": "A FRED API key is required.",
-      "ai_agent_required": "Configure and select a supported web-search-enabled AI agent without device-control tools, or disable AI assistance.",
-      "ai_invalid_time": "Enter a valid Eastern Time.",
       "fuel_required": "Select at least one fuel grade.",
-      "tavily_key_required": "Enter a valid Tavily API key for the default news search method.",
-      "ai_analyzer_required": "Choose an AI agent with its web search, external tools and Home Assistant control tools disabled for Tavily analysis.",
-      "ai_invalid_search_method": "Select a supported AI news search method."
+      "tavily_key_required": "Enter a valid Tavily API key to enable news analysis."
     }
   },
   "entity": {

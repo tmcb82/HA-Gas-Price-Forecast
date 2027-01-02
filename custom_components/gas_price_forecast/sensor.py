@@ -5,11 +5,8 @@ from homeassistant.const import UnitOfInformation
 from homeassistant.helpers.entity import EntityCategory
 from .const import DOMAIN,HORIZONS,PADD,TREND_STATES,SOURCE_STATUS_STATES,FUELS,GASOLINE_FUELS,selected_fuels
 from .entity import GasEntity
-from .ai import PROVIDERS
 from .engine import expected_change,confidence_presentation,next_change_presentation,missing_value_presentation,COLLECTING_DATA
 
-AI_SOURCE_LABELS = {platform: ("OpenAI ChatGPT" if platform=="openai_conversation" else provider)
-                    for platform,(provider,_) in PROVIDERS.items()}
 COLLECTING_ICON = "mdi:progress-clock"
 UNKNOWN_ICON = "mdi:help-circle-outline"
 DIRECTION_ICONS = {
@@ -349,7 +346,7 @@ class AIAssistedPredictionsSensor(GasEntity,SensorEntity):
 class AISourceSensor(GasEntity,SensorEntity):
     _attr_entity_category=EntityCategory.DIAGNOSTIC
     _attr_device_class=SensorDeviceClass.ENUM
-    _attr_options=["None",*AI_SOURCE_LABELS.values()]
+    _attr_options=["None","Tavily"]
 
     def __init__(self,c):
         super().__init__(c,"ai_source","AI Source","mdi:robot-outline")
@@ -362,14 +359,7 @@ class AISourceSensor(GasEntity,SensorEntity):
     def native_value(self):
         if not ai_predictions_enabled(self.coordinator.config):
             return "None"
-        # Look up the configured agent's actual integration platform, not its
-        # customizable entity ID, display name, availability or past results.
-        from homeassistant.helpers import entity_registry as er
-        agent=self.coordinator.config.get("ai_agent")
-        if not agent or self.hass is None:
-            return None
-        item=er.async_get(self.hass).entities.get(agent)
-        return AI_SOURCE_LABELS.get(item.platform) if item else None
+        return "Tavily"
 
 
 class LastSuccessfulAIUpdateSensor(GasEntity,SensorEntity):
@@ -472,6 +462,6 @@ class SourceStatusSensor(GasEntity,SensorEntity):
                 "forecast_modes":self.data.get("forecast_modes",{}),
                 "last_checked":self.data.get("updated_at"),
                 "history_storage":self.data.get("storage_counts",{}),
-                "ai_news_search_method":self.coordinator.config.get("ai_search_method","tavily"),
+                "ai_news_search_method":"tavily",
                 "tavily_api_key_configured":bool((self.coordinator.config.get("tavily_api_key") or "").strip()),
                 "ai_news":self.data.get("ai_news",{"status":"disabled"}),"ai_news_by_fuel":self.data.get("ai_news_by_fuel",{})}

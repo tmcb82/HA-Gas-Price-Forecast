@@ -337,13 +337,12 @@ class HomeAssistantStorageHooksTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(result["aaa_error"])
 
                 # A successful research report updates the coordinator diagnostic,
-                # and an unavailable agent or reload must retain that timestamp.
-                c.config.update(ai_enabled=True,ai_agent="ai_task.openai",ai_search_method="agent_search")
-                with patch("gas_price_forecast.ai.discover_agents",return_value={"ai_task.openai":{"provider":"OpenAI","available":True}}) as agents,patch("gas_price_forecast.ai.research",new=AsyncMock(return_value={"status":"no_evidence","events":[]})) as research,patch("gas_price_forecast.ai.datetime",wraps=datetime) as ai_clock:
+                # and a repeated window or reload must retain that timestamp.
+                c.config.update(ai_enabled=True,tavily_api_key="dummy-key")
+                with patch("gas_price_forecast.ai.research",new=AsyncMock(return_value={"status":"no_evidence","events":[]})) as research,patch("gas_price_forecast.ai.datetime",wraps=datetime) as ai_clock:
                     ai_clock.now.return_value=datetime(2027,1,1,18,tzinfo=timezone.utc)
                     await c._async_update_data()
                     self.assertEqual(c.last_successful_ai_update,"2027-01-01T18:00:00+00:00")
-                    agents.return_value={}
                     await c._async_update_data()
                     self.assertEqual(c.last_successful_ai_update,"2027-01-01T18:00:00+00:00")
                     research.assert_awaited_once()

@@ -32,14 +32,20 @@ def desired_entity_keys(config):
 
 
 async def async_migrate_entry(hass,entry):
-    if entry.version>3:
+    if entry.version>4:
         return False
-    if entry.version<3:
+    if entry.version<4:
         data=dict(entry.data); options=dict(entry.options)
-        data["fuels"]=list(selected_fuels(data))
-        if "fuels" in options:
-            options["fuels"]=list(selected_fuels(options))
-        hass.config_entries.async_update_entry(entry,version=3,data=data,options=options)
+        if entry.version<3:
+            data["fuels"]=list(selected_fuels(data))
+            if "fuels" in options:
+                options["fuels"]=list(selected_fuels(options))
+        # Keep the existing enable setting and Tavily key, but remove all
+        # obsolete provider/agent/time options from legacy config entries.
+        for values in (data,options):
+            for key in ("ai_agent","ai_search_method","ai_time"):
+                values.pop(key,None)
+        hass.config_entries.async_update_entry(entry,version=4,data=data,options=options)
     return True
 
 async def async_setup_entry(hass,entry):

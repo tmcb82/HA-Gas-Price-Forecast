@@ -553,11 +553,11 @@ class RegularUpgradeTests(unittest.IsolatedAsyncioTestCase):
             spec.submodule_search_locations=None
             module=importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            entry=types.SimpleNamespace(version=1,entry_id="entry",data={"state":"OH","fuels":["premium"],"provider":"fred"},options={"fuels":["diesel"],"threshold":.08},async_on_unload=Mock(),add_update_listener=Mock())
+            entry=types.SimpleNamespace(version=1,entry_id="entry",data={"state":"OH","fuels":["premium"],"provider":"fred"},options={"fuels":["diesel"],"threshold":.08,"ai_agent":"legacy","ai_time":"12:30:00","ai_search_method":"agent_search"},async_on_unload=Mock(),add_update_listener=Mock())
             config_entries=types.SimpleNamespace(async_update_entry=Mock(),async_forward_entry_setups=AsyncMock())
             hass=types.SimpleNamespace(config_entries=config_entries,data={})
             self.assertTrue(await module.async_migrate_entry(hass,entry))
-            config_entries.async_update_entry.assert_called_once_with(entry,version=3,data={"state":"OH","provider":"fred","fuels":["premium"]},options={"threshold":.08,"fuels":["diesel"]})
+            config_entries.async_update_entry.assert_called_once_with(entry,version=4,data={"state":"OH","provider":"fred","fuels":["premium"]},options={"threshold":.08,"fuels":["diesel"]})
             self.assertTrue(await module.async_setup_entry(hass,entry))
             config_entries.async_forward_entry_setups.assert_awaited_once_with(entry,["sensor","button"])
             self.assertEqual({c.args[0] for c in registry.async_remove.call_args_list},{"sensor.regular_price","sensor.regular_change_7","binary_sensor.regular_alert_rising","sensor.premium_price","binary_sensor.midgrade_alert_falling","sensor.action"})
@@ -947,28 +947,15 @@ class RecommendationEntityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 ai_source=by_key["ai_source"]
                 self.assertEqual(ai_source._attr_name,"AI Source")
                 self.assertEqual(ai_source._attr_entity_category,"diagnostic")
-                self.assertEqual(set(ai_source._attr_options),{"None","Google Gemini","Anthropic Claude","OpenAI ChatGPT"})
-                from unittest.mock import Mock
-                helper=types.ModuleType("homeassistant.helpers")
-                registry=Mock()
-                registry.entities={"conversation.custom_name":types.SimpleNamespace(platform="google_generative_ai_conversation"),
-                    "ai_task.research":types.SimpleNamespace(platform="anthropic"),
-                    "conversation.other_name":types.SimpleNamespace(platform="openai_conversation"),
-                    "conversation.unsupported":types.SimpleNamespace(platform="ollama")}
-                helper.entity_registry=types.SimpleNamespace(async_get=Mock(return_value=registry))
-                with patch.dict(sys.modules,{"homeassistant.helpers":helper}):
-                    for agent,label in (("conversation.custom_name","Google Gemini"),("ai_task.research","Anthropic Claude"),
-                        ("conversation.other_name","OpenAI ChatGPT"),("conversation.unsupported",None),("conversation.removed",None)):
-                        c.config["ai_agent"]=agent
-                        self.assertEqual(ai_source.native_value,label)
-                    c.config["ai_agent"]="conversation.custom_name"
-                    c.config["ai_enabled"]=False
-                    self.assertEqual(ai_source.native_value,"None")
-                    c.config["ai_enabled"]=True
-                    c.config["forecast"]=False
-                    self.assertEqual(ai_source.native_value,"None")
-                    c.config["forecast"]=True
-                    self.assertEqual(ai_source.native_value,"Google Gemini")
+                self.assertEqual(set(ai_source._attr_options),{"None","Tavily"})
+                self.assertEqual(ai_source.native_value,"Tavily")
+                c.config["ai_enabled"]=False
+                self.assertEqual(ai_source.native_value,"None")
+                c.config["ai_enabled"]=True
+                c.config["forecast"]=False
+                self.assertEqual(ai_source.native_value,"None")
+                c.config["forecast"]=True
+                self.assertEqual(ai_source.native_value,"Tavily")
 
                 c.config["forecast"]=False
                 self.assertEqual(ai_status.native_value,"Disabled")

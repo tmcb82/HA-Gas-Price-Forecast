@@ -160,11 +160,33 @@ PRAGMA user_version=4;
 COMMIT;
 """
 
+# Consolidate old daily/manual reports into one chronological archive.
+# Legacy reports have no time window; they never consume a new slot.
+_AI_WINDOWS_MIGRATION = """
+BEGIN IMMEDIATE;
+CREATE TABLE ai_updates (
+    id INTEGER PRIMARY KEY,
+    entry_id TEXT NOT NULL REFERENCES locations(entry_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    slot INTEGER CHECK(slot BETWEEN 0 AND 2),
+    agent TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(entry_id,day,slot)
+);
+INSERT INTO ai_updates(entry_id,day,agent,record)
+SELECT entry_id,day,agent,record FROM ai_daily ORDER BY day,entry_id;
+INSERT INTO ai_updates(entry_id,day,agent,record)
+SELECT entry_id,day,agent,record FROM ai_manual ORDER BY id;
+DROP TABLE ai_manual;
+DROP TABLE ai_daily;
+CREATE INDEX ai_updates_latest ON ai_updates(entry_id,day DESC,id DESC);
+PRAGMA user_version=5;
+COMMIT;
+"""
+
 _AI_ATTEMPTS = """
-SELECT day,agent,record,0 AS sequence FROM ai_daily WHERE entry_id=? AND day<=?
-UNION ALL
-SELECT day,agent,record,id AS sequence FROM ai_manual WHERE entry_id=? AND day<=?
-ORDER BY day DESC,sequence DESC
+SELECT day,agent,record,slot FROM ai_updates WHERE entry_id=? AND day<=?
+ORDER BY day DESC,id DESC
 """
 
 
@@ -214,7 +236,7 @@ class HistoryDatabase:
         with closing(sqlite3.connect(self.path, timeout=30)) as con:
             con.execute("PRAGMA foreign_keys=ON")
             version=con.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4):
+            if version not in (0, 1, 2, 3, 4, 5):
                 raise sqlite3.DatabaseError("Unsupported Gas Price Forecast database version")
             if version == 0:
                 con.executescript(_SCHEMA)
@@ -226,6 +248,8 @@ class HistoryDatabase:
                 con.executescript(_FUEL_MIGRATION)
             if version<4:
                 con.executescript(_MANUAL_AI_MIGRATION)
+            if version<5:
+                con.executescript(_AI_WINDOWS_MIGRATION)
             with con:
                 yield con
 
@@ -329,7 +353,7 @@ class HistoryDatabase:
             (entry_id,cutoff,day))}
         # Search past failed/interrupted attempts for the last valid completion.
         last_success=None
-        for _,_,record,_ in con.execute(_AI_ATTEMPTS,(entry_id,day,entry_id,day)):
+        for _,_,record,_ in con.execute(_AI_ATTEMPTS,(entry_id,day)):
             try:
                 last_success=successful_ai_timestamp(json.loads(record))
             except (TypeError,ValueError):
@@ -391,41 +415,30 @@ class HistoryDatabase:
             if self._closed:
                 return None
             with self._connection() as con:
-                row=con.execute(_AI_ATTEMPTS+" LIMIT 1",(entry_id,day,entry_id,day)).fetchone()
-                return {**json.loads(row[2]),"day":row[0],"agent":row[1]} if row else None
+                row=con.execute(_AI_ATTEMPTS+" LIMIT 1",(entry_id,day)).fetchone()
+                return {**json.loads(row[2]),"day":row[0],"agent":row[1],"slot":row[3]} if row else None
 
-    def claim_ai(self, entry_id, day, agent, trigger="scheduled"):
-        """Persist the one-attempt-per-day claim before making a paid request."""
-        with _LOCK:
-            if self._closed:
-                return False
-            with self._connection() as con:
-                return con.execute("INSERT OR IGNORE INTO ai_daily VALUES(?,?,?,?)",
-                    (entry_id,day,agent,_json({"status":"started","trigger":trigger}))).rowcount==1
-
-    def complete_ai(self, entry_id, day, agent, result):
-        with _LOCK:
-            if self._closed:
-                return
-            with self._connection() as con:
-                con.execute("UPDATE ai_daily SET record=? WHERE entry_id=? AND day=? AND agent=?",
-                    (_json(result),entry_id,day,agent))
-
-    def claim_manual_ai(self, entry_id, day, agent):
-        """Archive an explicit extra request without replacing the daily claim."""
+    def claim_ai_update(self, entry_id, day, agent, slot, trigger="scheduled"):
+        """Atomically reserve one window, or archive an explicit extra manual request."""
+        if slot is not None and (type(slot) is not int or not 0<=slot<=2):
+            raise ValueError("Invalid news research window")
+        if slot is None and trigger!="manual":
+            raise ValueError("Only manual requests may omit the window")
         with _LOCK:
             if self._closed:
                 return None
             with self._connection() as con:
-                return con.execute("INSERT INTO ai_manual(entry_id,day,agent,record) VALUES(?,?,?,?)",
-                    (entry_id,day,agent,_json({"status":"started","trigger":"manual"}))).lastrowid
+                cursor=con.execute("INSERT OR IGNORE INTO ai_updates(entry_id,day,slot,agent,record) VALUES(?,?,?,?,?)",
+                    (entry_id,day,slot,agent,_json({"status":"started","trigger":trigger})))
+                return cursor.lastrowid if cursor.rowcount==1 else None
 
-    def complete_manual_ai(self, entry_id, attempt_id, agent, result):
+    def complete_ai_update(self, entry_id, attempt_id, agent, result):
+        """Save the claimed attempt without overwriting any other report."""
         with _LOCK:
             if self._closed:
                 return
             with self._connection() as con:
-                con.execute("UPDATE ai_manual SET record=? WHERE entry_id=? AND id=? AND agent=?",
+                con.execute("UPDATE ai_updates SET record=? WHERE entry_id=? AND id=? AND agent=?",
                     (_json(result),entry_id,attempt_id,agent))
 
     def ai_feedback(self, entry_id, day, observed, agent, provider, mode, threshold, fuel="regular"):
